@@ -46,7 +46,7 @@ export class PaymentEngineService implements OnModuleInit {
 
       const { data: order } = await this.supabase.db
         .from('orders')
-        .select('id, order_number, total_price, customer_id')
+        .select('id, order_number, total_price, customer_id, payment_method')
         .eq('id', orderId)
         .maybeSingle();
 
@@ -75,8 +75,28 @@ export class PaymentEngineService implements OnModuleInit {
       if (settings?.payment_link_enabled) paymentMethods.push('PAYMENT_LINK');
       if (settings?.website_redirect_enabled) paymentMethods.push('WEBSITE');
 
-      const preferred = (payload.payment as string) || 'IBAN';
-      const method = paymentMethods.includes(preferred) ? preferred : (paymentMethods[0] || 'IBAN');
+      const orderPayment = String(
+        payload.paymentMethod || payload.payment || order.payment_method || '',
+      ).toLowerCase();
+
+      // Kapıda nakit/kart siparişlerinde havale ödeme kaydı oluşturulmaz.
+      if (['cod', 'cash', 'cash_on_delivery', 'kapida_nakit', 'kapida_kart'].includes(orderPayment)) {
+        this.logger.log(`Payment engine skipped (on delivery): ${order.order_number}`);
+        return;
+      }
+
+      const preferred = orderPayment === 'iban'
+        ? 'IBAN'
+        : orderPayment === 'website'
+          ? 'WEBSITE'
+          : orderPayment
+            ? 'PAYMENT_LINK'
+            : 'IBAN';
+      const method = paymentMethods.includes(preferred) ? preferred : (paymentMethods[0] || '');
+      if (!method) {
+        this.logger.log(`Payment engine skipped (no configured method): ${order.order_number}`);
+        return;
+      }
 
       const paymentId = crypto.randomUUID();
       let instructions = '';

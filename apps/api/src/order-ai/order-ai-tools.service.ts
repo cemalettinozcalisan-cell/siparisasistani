@@ -108,6 +108,7 @@ export class OrderAiToolsService {
   private readonly logger = new Logger(OrderAiToolsService.name);
   private readonly drafts = new Map<string, Draft>();
   private readonly tenantPhoneCache = new Map<string, string>();
+  private readonly confirmLocks = new Map<string, Promise<{ ok: boolean; result?: Record<string, unknown>; error?: string }>>();
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -158,6 +159,31 @@ export class OrderAiToolsService {
 
   /** Bir aracı çalıştırır. Dönüş: { ok, result?, error? }. */
   async runTool(
+    tenantId: string, sessionId: string, tool: OrderAiTool | string, args: Record<string, unknown> = {},
+  ): Promise<{ ok: boolean; result?: Record<string, unknown>; error?: string }> {
+    if (!tenantId) return { ok: false, error: 'tenantId gerekli' };
+    const sid = sessionId || 'default';
+
+    // Aynı oturumda agent/model aynı onayı iki kez gönderirse ikinci kez sipariş açma.
+    // İkinci çağrı, devam eden ilk confirm_order işleminin sonucunu bekler.
+    if (tool === 'confirm_order') {
+      const key = this.key(tenantId, sid);
+      const inFlight = this.confirmLocks.get(key);
+      if (inFlight) return inFlight;
+
+      const promise = this.runToolInternal(tenantId, sid, tool, args);
+      this.confirmLocks.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        this.confirmLocks.delete(key);
+      }
+    }
+
+    return this.runToolInternal(tenantId, sid, tool, args);
+  }
+
+  private async runToolInternal(
     tenantId: string, sessionId: string, tool: OrderAiTool | string, args: Record<string, unknown> = {},
   ): Promise<{ ok: boolean; result?: Record<string, unknown>; error?: string }> {
     if (!tenantId) return { ok: false, error: 'tenantId gerekli' };

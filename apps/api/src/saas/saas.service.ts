@@ -90,6 +90,7 @@ export class SaasService {
       .select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenantId)
       .gte('created_at', periodStart)
+      .neq('status', 'cancelled')
       .is('deleted_at', null);
 
     sub.orders_used = count || 0;

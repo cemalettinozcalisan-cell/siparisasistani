@@ -392,12 +392,9 @@ export class AiBrainService {
     if (parsed.confirmed && missingAddress.length) {
       parsed.confirmed = false;
       const gap = addressMissingPrompt(missingAddress);
-      const base = String(parsed.reply || '')
-        .replace(/Siparişiniz oluşturuldu[^.\n]*\.?/gi, '')
-        .trim();
-      parsed.reply = base
-        ? `${base}\n\nSiparişi oluşturmadan önce adresi tamamlayalım. ${gap}`
-        : `Siparişi oluşturmadan önce adresi tamamlayalım. ${gap}`;
+      // AI'nın "siparişi oluşturuyorum / doğum günü" gibi erken kapanış cümlelerini
+      // kullanma; adres tamamlanmadan sipariş oluşmadığını net söyle.
+      parsed.reply = `Ürünleriniz not alındı. Siparişi oluşturmadan önce adresi tamamlayalım. ${gap}`;
     }
 
     // Kargo/toplamı modelin hesabına bırakma: backend fiyatını yanıta yaz.

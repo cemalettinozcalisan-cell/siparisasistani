@@ -14,12 +14,18 @@ export interface AddressValidationOptions {
   allowUnknown?: boolean;
 }
 
+const BUSINESS_PLACE = /apartman|apartman[ıi]|iş\s?yeri|is\s?yeri|blok|site|han|plaza|apt|avm|iş\s?merkezi|is\s?merkezi|iş\s?hanı|is\s?hani|servis|dükkan|dukkan|mağaza|magaza|market|ofis|otel|hastane|okul|residence|rezidans/;
+
 function normalize(value: unknown): string {
   return String(value || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
 }
 
 export function isUnknownAddressValue(text: string): boolean {
   return UNKNOWN_ADDRESS.test(normalize(text));
+}
+
+function mentionsBusinessPlace(text: string): boolean {
+  return BUSINESS_PLACE.test(normalize(text));
 }
 
 function unknownFor(missing: AddressMissingPart, lastMessage: string): boolean {
@@ -52,18 +58,22 @@ export function missingAddressParts(
 
   if (!/mahalle|mah\./.test(a)) missing.push('mahalle');
   if (!/sokak|cadde|bulvar|sok\.|cad\./.test(a)) missing.push('sokak/cadde');
-  if (!/apartman|apartman[ıi]|iş\s?yeri|is\s?yeri|blok|site|han|plaza|apt|market|mağaza|magaza/.test(a)) {
-    missing.push('apartman/işyeri');
-  }
+  if (!BUSINESS_PLACE.test(a)) missing.push('apartman/işyeri');
   if (!/(no|numara|kap[ıi])\s*[:.]?\s*\d+/i.test(a)) missing.push('kapı no');
-  if (!/(kat|daire)\s*[:.]?\s*[0-9a-zçğıöşü]+/i.test(a)) missing.push('kat/daire');
+  if (!/(?:\bkat\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*kat\b|\bdaire\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*daire\b)/i.test(a)) {
+    missing.push('kat/daire');
+  }
   if (!city || !String(city).trim()) missing.push('il');
   if (!district || !String(district).trim()) missing.push('ilçe');
 
   if (!options.allowUnknown || !lastMessage) return missing;
 
   // İl/ilçe sipariş için zorunludur; "bilmiyorum" ile geçilemez.
-  return missing.filter((part) => part === 'il' || part === 'ilçe' ? true : !unknownFor(part, lastMessage));
+  const filtered = missing.filter((part) => part === 'il' || part === 'ilçe' ? true : !unknownFor(part, lastMessage));
+
+  // Müşteri "iş yeri / AVM / servis" gibi açık bir işyeri tarifi verdiyse
+  // ayrıca bina adı yazmasını zorlamayalım.
+  return filtered.filter((part) => part === 'apartman/işyeri' ? !mentionsBusinessPlace(lastMessage) : true);
 }
 
 export function addressMissingPrompt(missing: AddressMissingPart[]): string {
