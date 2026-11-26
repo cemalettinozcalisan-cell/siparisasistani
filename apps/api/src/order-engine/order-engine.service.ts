@@ -6,6 +6,7 @@ import { WhatsAppConversationsService } from '../whatsapp/conversations/conversa
 import { OutboundService } from '../messages/outbound.service';
 import { ProductLookupService } from '../common/product-lookup.service';
 import { normalizeTrPhone, phoneVariants } from '../common/phone';
+import { OrderPricingService } from './order-pricing.service';
 
 const PREPAID_METHODS = ['iban', 'paytr', 'iyzico', 'website'];
 
@@ -23,6 +24,7 @@ export class OrderEngineService {
     private readonly whatsapp: WhatsAppConversationsService,
     private readonly outbound: OutboundService,
     private readonly productLookup: ProductLookupService,
+    private readonly pricing: OrderPricingService,
   ) {}
 
   async process(input: AiOrderInput, tenantId: string): Promise<OrderResult> {
@@ -532,14 +534,8 @@ export class OrderEngineService {
     input: AiOrderInput,
     tenantId: string,
   ): Promise<number> {
-    let total = 0;
-
-    for (const p of input.products) {
-      const product = await this.productLookup.findByName(tenantId, p.product_name);
-      total += this.calculateLinePrice(product, p).total;
-    }
-
-    return Math.round(total * 100) / 100;
+    const quote = await this.pricing.quote(tenantId, input.products || []);
+    return quote.total;
   }
 
   private async createNotification(

@@ -28,11 +28,27 @@ export class SaasService {
   }
 
   async getSubscription(tenantId: string) {
-    const { data: sub } = await this.supabase.db
+    // Birden fazla abonelik satırı olabilir (eski hatalı otomatik oluşturmalar).
+    // .maybeSingle() burada hata verip her çağrıda yeni satır açıyordu; tek/kanonik
+    // kaydı deterministik seçiyoruz ve mevcut satır varken yenisini oluşturmuyoruz.
+    const { data: activeRows } = await this.supabase.db
       .from('subscriptions')
       .select('*, plan:plan_id(*)')
       .eq('tenant_id', tenantId)
-      .maybeSingle();
+      .eq('status', 'active')
+      .order('created_at', { ascending: true })
+      .limit(1);
+
+    let sub = (activeRows?.[0] || null) as Record<string, any> | null;
+    if (!sub) {
+      const { data: latest } = await this.supabase.db
+        .from('subscriptions')
+        .select('*, plan:plan_id(*)')
+        .eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      sub = (latest?.[0] || null) as Record<string, any> | null;
+    }
 
     if (!sub) {
       // Create default subscription
@@ -44,6 +60,9 @@ export class SaasService {
 
       const endDate = new Date();
       endDate.setMonth(endDate.getMonth() + 1);
+      const periodStart = new Date();
+      periodStart.setDate(1);
+      periodStart.setHours(0, 0, 0, 0);
 
       const { data: newSub } = await this.supabase.db
         .from('subscriptions')
@@ -51,7 +70,7 @@ export class SaasService {
           tenant_id: tenantId,
           plan_id: plan.id,
           status: 'active',
-          current_period_start: new Date().toISOString(),
+          current_period_start: periodStart.toISOString(),
           current_period_end: endDate.toISOString(),
           order_limit: plan.order_limit,
           orders_used: 0,
@@ -63,15 +82,17 @@ export class SaasService {
       return newSub;
     }
 
-    // Update usage count
+    const periodStart = sub.current_period_start
+      ? String(sub.current_period_start)
+      : new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString();
     const { count } = await this.supabase.db
       .from('orders')
       .select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenantId)
-      .gte('created_at', sub.current_period_start);
+      .gte('created_at', periodStart)
+      .is('deleted_at', null);
 
     sub.orders_used = count || 0;
-
     return sub;
   }
 
@@ -90,7 +111,7 @@ export class SaasService {
     const planCode = sub.plan?.code || 'starter';
     const planOrderLimit = sub.plan?.order_limit;
     const LIMIT_BY_CODE: Record<string, number> = { starter: 150, pro: 250, ultra: 400, mega: 600, premium: 900 };
-    const orderLimit = LIMIT_BY_CODE[planCode] || planOrderLimit || sub.order_limit || 150;
+    const orderLimit = Number(sub.order_limit) || LIMIT_BY_CODE[planCode] || planOrderLimit || 150;
     const usagePercent = orderLimit > 0 ? Math.min(100, Math.round((sub.orders_used / orderLimit) * 100)) : 0;
     const overflowCount = Math.max(0, (sub.orders_used || 0) - orderLimit);
     const overflowCost = overflowCount * 80;

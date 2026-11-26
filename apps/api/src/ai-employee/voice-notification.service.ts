@@ -296,7 +296,11 @@ export class VoiceNotificationService {
       .limit(50);
 
     const rows = (data || []) as any[];
-    if (rows.length === 0) return { quiet: false, summary: null, items: [] };
+    if (rows.length === 0) {
+      this.logger.log(`[voice:pending] tenant=${tenantId} items=0`);
+      return { quiet: false, summary: null, items: [] };
+    }
+    this.logger.log(`[voice:pending] tenant=${tenantId} items=${rows.length}`);
 
     // Aynı bildirimin tekrar tekrar seslendirilmesini önle:
     // getPending döndürdüğü satırları doğrudan acknowledged yap; bir sonraki çağrıda gelmez.
@@ -322,11 +326,13 @@ export class VoiceNotificationService {
       .update({ status: 'acknowledged', acknowledged_at: new Date().toISOString() })
       .eq('id', id)
       .eq('tenant_id', tenantId);
+    this.logger.log(`[voice:ack] tenant=${tenantId} id=${id}`);
   }
 
   /** Metni seslendirir ve oynatılabilir URL döner. */
   async speak(tenantId: string, text: string): Promise<string | null> {
     try {
+      this.logger.log(`[voice:speak] tenant=${tenantId} chars=${text.length}`);
       const normalized = normalizePronunciation(normalizeTrNumbers(text));
       const result = await this.voice.generateSpeech(normalized, tenantId);
       const fileName = `voice/ai-employee/${tenantId}/${Date.now()}.mp3`;

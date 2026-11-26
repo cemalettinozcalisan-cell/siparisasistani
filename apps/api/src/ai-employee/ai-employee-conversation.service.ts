@@ -305,7 +305,7 @@ private readonly campaigns: CampaignsService,
         const { data } = await q.order('created_at', { ascending: false }).limit(count);
         const rows = (data || []) as any[];
         if (!rows.length) return 'Sipariş bulunamadı.';
-        return `${scope === 'today' ? 'Bugünkü' : scope === 'active' ? 'Aktif' : 'Son'} siparişler (${rows.length}): ` + rows.map((o) =>
+        return `${scope === 'today' ? 'Bugünkü' : scope === 'active' ? 'Aktif' : 'Son'} siparişler: ${rows.length} adet. ` + rows.map((o) =>
           `#${o.order_number} - ${o.customer_name || 'Müşteri'}${o.customer_city ? ' (' + o.customer_city + ')' : ''} - ${Number(o.total_price).toLocaleString('tr-TR')} TL - ${statusLabel(o.status)} - ${paymentLabel(o.payment_method)} - ${sourceLabel(o.source)}`,
         ).join(' | ');
       }

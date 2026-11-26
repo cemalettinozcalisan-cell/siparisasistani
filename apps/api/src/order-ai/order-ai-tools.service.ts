@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SupabaseService } from '../common/supabase.client';
 import { OrderEngineService } from '../order-engine/order-engine.service';
+import { OrderPricingService } from '../order-engine/order-pricing.service';
 import { OrderValidatorService } from '../ai/conversation/validator/validator';
 import { OutboundService } from '../messages/outbound.service';
 import { ComplaintProcessorService } from '../complaint-processor/complaint-processor.service';
@@ -11,6 +12,7 @@ import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { AliasEngineService } from '../alias-engine/alias-engine.service';
 import { resolveTrCity, resolveTrDistrict } from '../geo/tr-geo';
 import { normalizeTrPhone } from '../common/phone';
+import { formatAddressWithLocation, missingAddressParts as findMissingAddressParts } from '../common/address';
 import { AiOrderInput, PaymentMethod } from '@siparis/types';
 
 /**
@@ -70,17 +72,8 @@ const normPayment = (v: unknown): PaymentMethod | undefined => {
   return undefined;
 };
 
-/** Adres metninde eksik görünen bileşenleri döndürür (basit anahtar kelime sezgisi). */
 function missingAddressParts(address: string, city?: string, district?: string): string[] {
-  const a = String(address || '').toLocaleLowerCase('tr-TR');
-  const missing: string[] = [];
-  if (!/mahalle|mah\./.test(a)) missing.push('mahalle');
-  if (!/sokak|cadde|bulvar|sok\.|cad\./.test(a)) missing.push('sokak/cadde');
-  if (!/apartman|apartmanı|iş ?yeri|is ?yeri|blok|site|han|plaza|apt/.test(a)) missing.push('apartman/işyeri');
-  // Kapı no / kat / daire bilinmiyorsa sipariş ENGELLENMEZ: AI not ekler + esnaf uyarılır.
-  if (!city || !String(city).trim()) missing.push('il');
-  if (!district || !String(district).trim()) missing.push('ilçe');
-  return missing;
+  return findMissingAddressParts(address, city, district);
 }
 
 const TR_MONTHS: Record<string, number> = {
@@ -119,6 +112,7 @@ export class OrderAiToolsService {
   constructor(
     private readonly supabase: SupabaseService,
     private readonly orderEngine: OrderEngineService,
+    private readonly pricing: OrderPricingService,
     private readonly validator: OrderValidatorService,
     private readonly outbound: OutboundService,
     private readonly complaintProcessor: ComplaintProcessorService,
@@ -560,25 +554,16 @@ export class OrderAiToolsService {
 
     let cargoLine = '';
     try {
-      const { data } = await this.supabase.db.from('tenant_settings')
-        .select('cargo_default_price, cargo_free_enabled, cargo_free_type, cargo_free_weight, cargo_free_quantity, cargo_free_threshold')
-        .eq('tenant_id', tenantId).maybeSingle();
-      const c = (data || {}) as any;
-      const kg = d.products.filter((p) => /kg|kilo/i.test(p.unit)).reduce((s, p) => s + Number(p.quantity || 0), 0);
-      const adet = d.products.filter((p) => /adet|tane/i.test(p.unit)).reduce((s, p) => s + Number(p.quantity || 0), 0);
-      let free = false;
-      if (c.cargo_free_enabled) {
-        const type = String(c.cargo_free_type || 'amount');
-        if (type === 'weight' && Number(c.cargo_free_weight) > 0 && kg >= Number(c.cargo_free_weight)) free = true;
-        else if (type === 'quantity' && Number(c.cargo_free_quantity) > 0 && adet >= Number(c.cargo_free_quantity)) free = true;
-        else if (Number(c.cargo_free_threshold) > 0 && Number(d.order?.total || 0) >= Number(c.cargo_free_threshold)) free = true;
-      }
-      if (free) cargoLine = 'Kargo: Ücretsiz';
-      else if (Number(c.cargo_default_price) > 0) cargoLine = `Kargo: ${tl(c.cargo_default_price)} TL`;
+      const quote = await this.pricing.quote(tenantId, d.products);
+      cargoLine = quote.free_shipping
+        ? 'Kargo: Ücretsiz'
+        : quote.shipping > 0
+          ? `Kargo: ${tl(quote.shipping)} TL`
+          : '';
     } catch { /* yoksay */ }
 
     const items = d.products.map((p) => `${p.quantity} ${p.unit.toLowerCase()} ${p.product_name}`).join(', ');
-    const address = [d.customer.address, d.customer.city].filter(Boolean).join(', ');
+    const address = formatAddressWithLocation(d.customer.address, d.customer.district, d.customer.city);
     return [
       `🧾 ${tenantName} — Sipariş Bilgileri`,
       `Sipariş No: Dekont onayından sonra iletilecek`,
@@ -917,7 +902,7 @@ export class OrderAiToolsService {
       if (!phone) return;
       const tl = (n: number) => Number(n || 0).toLocaleString('tr-TR');
       const items = d.products.map((p) => `${p.quantity} ${String(p.unit).toLowerCase()} ${p.product_name}`).join(', ');
-      const address = [d.customer.address, d.customer.city].filter(Boolean).join(', ');
+      const address = formatAddressWithLocation(d.customer.address, d.customer.district, d.customer.city);
       const isIban = String(d.payment || '').toLowerCase() === 'iban';
       const body = [
         isIban
