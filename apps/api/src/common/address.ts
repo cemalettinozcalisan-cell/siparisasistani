@@ -14,9 +14,12 @@ export interface AddressValidationOptions {
   allowUnknown?: boolean;
   /** AI'nın adres notları ("İş yeri: ..." gibi); bina adı doğrulamasında kullanılır. */
   businessHint?: string;
+  /** AI parsed customer.company_name veya açık işyeri niyeti. */
+  businessConfirmed?: boolean;
 }
 
-const BUSINESS_PLACE = /apartman|apartman[ıi]|iş\s?yeri|is\s?yeri|blok|site|han|plaza|apt|avm|iş\s?merkezi|is\s?merkezi|iş\s?hanı|is\s?hani|servis|dükkan|dukkan|mağaza|magaza|market|ofis|otel|hastane|okul|residence|rezidans|iletişim|iletisim|ticaret|ticari|gıda|gida|firma|şirket|sirket|işletme|isletme|işletmesi|isletmesi|eczane|klinik/;
+const BUSINESS_PLACE = /apartman|apartman[ıi]|blok|site|han|plaza|apt|avm|residence|rezidans/;
+const BUSINESS_INTENT = /(iş\s?yeri|is\s?yeri|[ıi]s\s?yeri|[ıi]syeri|işyeri|dükkan|dukkan|mağaza|magaza|avm|servis|ofis|otel|iş\s?merkezi|is\s?merkezi|[ıi]s\s?merkezi|iş\s?hanı|is\s?hani|fabrika|atölye|atolye)/i;
 
 function normalize(value: unknown): string {
   return String(value || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
@@ -26,8 +29,13 @@ export function isUnknownAddressValue(text: string): boolean {
   return UNKNOWN_ADDRESS.test(normalize(text));
 }
 
+/** Müşteri metni/notları açıkça işyerinden bahsediyor mu? */
+export function isBusinessAddressText(text: string): boolean {
+  return BUSINESS_INTENT.test(normalize(text));
+}
+
 function mentionsBusinessPlace(text: string): boolean {
-  return BUSINESS_PLACE.test(normalize(text));
+  return isBusinessAddressText(text);
 }
 
 function unknownFor(missing: AddressMissingPart, lastMessage: string): boolean {
@@ -73,11 +81,15 @@ export function missingAddressParts(
   // İl/ilçe sipariş için zorunludur; "bilmiyorum" ile geçilemez.
   const filtered = missing.filter((part) => part === 'il' || part === 'ilçe' ? true : !unknownFor(part, lastMessage));
 
-  // Müşteri/notlar "iş yeri / AVM / iletişim / servis" gibi bir işyeri tarifi verdiyse
-  // ayrıca bina adı yazmasını zorlamayalım.
+  // Müşteri/notlar/AI açıkça işyeri dediyse bina adı ve kat/daire zorunlu değil.
   const businessConfirmed =
-    mentionsBusinessPlace(lastMessage) || mentionsBusinessPlace(String(options.businessHint || ''));
-  return filtered.filter((part) => part === 'apartman/işyeri' ? !businessConfirmed : true);
+    options.businessConfirmed === true ||
+    mentionsBusinessPlace(lastMessage) ||
+    mentionsBusinessPlace(String(options.businessHint || ''));
+  return filtered.filter((part) => {
+    if (!businessConfirmed) return true;
+    return part !== 'apartman/işyeri' && part !== 'kat/daire';
+  });
 }
 
 export function addressMissingPrompt(missing: AddressMissingPart[]): string {

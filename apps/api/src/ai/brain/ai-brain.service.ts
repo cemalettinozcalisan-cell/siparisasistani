@@ -14,7 +14,7 @@ import { ChannelHealthService } from '../../channel-health/channel-health.servic
 import { normalizePayment, parseBirthday } from '../order-normalize';
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
-import { addressMissingPrompt, addressUnknownNote, missingAddressParts } from '../../common/address';
+import { addressMissingPrompt, addressUnknownNote, isBusinessAddressText, missingAddressParts } from '../../common/address';
 
 export interface BrainInput {
   tenantId: string;
@@ -362,13 +362,18 @@ export class AiBrainService {
     const address = String(parsed.address || rawCustomer.address || '').trim();
     const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || '').trim();
     const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || '').trim();
+    const companyName = String(rawCustomer.company_name || '').trim();
+    const businessConfirmed =
+      !!companyName ||
+      isBusinessAddressText(lastMessage) ||
+      isBusinessAddressText(String(parsed.notes || ''));
     const validatorCustomer = {
       name: String(rawCustomer.name || ''),
       phone: String(rawCustomer.phone || input.phone || ''),
       address: address || undefined,
       city: city || undefined,
       district: district || undefined,
-      company_name: rawCustomer.company_name ? String(rawCustomer.company_name) : undefined,
+      company_name: companyName || undefined,
       identity_number: rawCustomer.identity_number ? String(rawCustomer.identity_number) : undefined,
     };
 
@@ -377,8 +382,14 @@ export class AiBrainService {
     const affirmation = /^\s*(evet|tamam|tamamdır|tamamdir|onaylıyorum|onayliyorum|kabul\s+ediyorum|olur|onayla)\b/i.test(
       lastMessage.trim(),
     );
+    const explicitCreate = /(oluştur|olustur|onayla(?!m)|onaylıyorum|onayliyorum|kabul\s+ediyorum)/i.test(lastMessage);
+    const userWantsFinal = affirmation || explicitCreate;
+    const aiWantsFinal = /(siparişiniz oluşturuldu|siparişinizi oluşturuyorum|onayınızla siparişinizi oluşturuyorum|son bir kez|onaylıyor musunuz|onaylıyorsanız siparişinizi oluşturuyorum)/i.test(
+      parsed.reply || '',
+    );
     const hasOrderState = !!(normalizedPayment && parsed.products?.length && parsed.address && validatorCustomer.phone);
-    if (affirmation && hasOrderState) parsed.confirmed = true;
+    if (userWantsFinal && hasOrderState) parsed.confirmed = true;
+    const finalIntent = parsed.confirmed || aiWantsFinal || userWantsFinal;
 
     const unknownAddressNote = addressUnknownNote(lastMessage);
     if (unknownAddressNote) {
@@ -389,8 +400,9 @@ export class AiBrainService {
       lastMessage,
       allowUnknown: true,
       businessHint: String(parsed.notes || ''),
+      businessConfirmed,
     });
-    if (parsed.confirmed && missingAddress.length) {
+    if (finalIntent && missingAddress.length) {
       parsed.confirmed = false;
       const gap = addressMissingPrompt(missingAddress);
       // AI'nın "siparişi oluşturuyorum / doğum günü" gibi erken kapanış cümlelerini
@@ -398,18 +410,27 @@ export class AiBrainService {
       parsed.reply = `Ürünleriniz not alındı. Siparişi oluşturmadan önce adresi tamamlayalım. ${gap}`;
     }
 
-    // Kargo/toplamı modelin hesabına bırakma: backend fiyatını yanıta yaz.
+    // Kargo/toplamı yalnızca özet/onay/sipariş sonucu veya açık fiyat sorusunda göster.
+    // Ürün ekleme ve adres sorularında her cevaba kargo/toplam ekleme.
     try {
-      const quote = await this.pricing.quote(
-        input.tenantId,
-        (parsed.products || []).map((p) => ({
-          product_name: String(p.product_name || ''),
-          quantity: Number(p.quantity) || 0,
-          unit: p.unit,
-        })),
-      );
-      if (quote.items.length && quote.subtotal > 0) {
-        parsed.reply = this.applyPricingSummary(parsed.reply, quote);
+      const asksPrice = /(fiyat|tutar|toplam|ne kadar|kaç para|kac para)/i.test(lastMessage);
+      const isSummaryReply =
+        /(siparişiniz oluşturuldu|siparişinizi oluşturuyorum|onayınızla siparişinizi oluşturuyorum|son bir kez|özet|onaylıyor musunuz)/i.test(parsed.reply || '');
+      const showPricing = !missingAddress.length && (parsed.confirmed || asksPrice || isSummaryReply);
+      if (!showPricing) {
+        parsed.reply = this.stripPricingSummary(parsed.reply);
+      } else {
+        const quote = await this.pricing.quote(
+          input.tenantId,
+          (parsed.products || []).map((p) => ({
+            product_name: String(p.product_name || ''),
+            quantity: Number(p.quantity) || 0,
+            unit: p.unit,
+          })),
+        );
+        if (quote.items.length && quote.subtotal > 0) {
+          parsed.reply = this.applyPricingSummary(parsed.reply, quote);
+        }
       }
     } catch (e) {
       this.logger.warn(`Pricing summary failed: ${(e as Error).message}`);
@@ -629,7 +650,7 @@ export class AiBrainService {
       await this.clearSessionOrderForNewIntent(sessionId);
     }
 
-    if (parsed.confirmed && !normalizedPayment) {
+    if (finalIntent && !normalizedPayment) {
       return {
         reply: 'Siparişinizi oluşturmak için ödeme yöntemini netleştirelim: Kapıda nakit mi, kapıda kredi kartı mı, yoksa havale/IBAN mı tercih edersiniz?',
         confidence: parsed.confidence || 0,
@@ -645,10 +666,21 @@ export class AiBrainService {
       };
     }
 
-    if (parsed.confirmed && !validation.valid) {
-      this.logger.warn(`Order validation failed: ${validation.errors.join(' | ')}`);
+    if (finalIntent && !validation.valid) {
+      const validationText = validation.errors.join(' | ');
+      this.logger.warn(`Order validation failed: ${validationText}`);
+      let reply = 'Siparişinizi oluşturmak için birkaç bilgiyi netleştirmem gerekiyor. Ad soyad, teslimat adresi ve telefon numaranızı teyit edebilir miyiz?';
+      if (/district|ilçe|ilce/i.test(validationText)) {
+        reply = `${city || 'Seçtiğiniz il'} için ilçe bilgisi geçerli değil. Hangi ilçede olduğunuzu tekrar söyler misiniz?`;
+      } else if (/city|il bilgisi/i.test(validationText)) {
+        reply = 'İl bilgisi geçerli değil. Hangi ilde olduğunuzu tekrar söyler misiniz?';
+      } else if (/phone|telefon/i.test(validationText)) {
+        reply = 'Telefon numarasını tekrar alabilir miyim?';
+      } else if (/address|adres/i.test(validationText)) {
+        reply = 'Teslimat adresini tekrar söyler misiniz? Mahalle, sokak, kapı no, ilçe ve il birlikte olsun.';
+      }
       return {
-        reply: 'Siparişinizi oluşturmak için birkaç bilgiyi netleştirmem gerekiyor. Ad soyad, teslimat adresi ve telefon numaranızı teyit edebilir miyiz?',
+        reply,
         confidence: parsed.confidence || 0,
         orderCreated: false,
         sessionId,
@@ -1186,10 +1218,17 @@ export class AiBrainService {
     }
   }
 
+  private stripPricingSummary(reply: string | undefined): string {
+    return String(reply || '')
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:[•*\-]\s*)?(kargo|toplam)\s*[:：]/i.test(line.trim()))
+      .join('\n')
+      .trim();
+  }
+
   private applyPricingSummary(reply: string | undefined, quote: OrderPricingQuote): string {
-    let current = String(reply || '').trim();
-    const lines = current
-      ? current.split(/\r?\n/).filter((line) => !/^\s*(?:[•*\-]\s*)?(kargo|toplam)\s*[:：]/i.test(line.trim()))
+    const lines = this.stripPricingSummary(reply)
+      ? this.stripPricingSummary(reply).split(/\r?\n/)
       : [];
     const shipping = quote.free_shipping
       ? 'Kargo: ücretsiz'
