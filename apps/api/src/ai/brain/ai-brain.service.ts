@@ -388,6 +388,7 @@ export class AiBrainService {
     const missingAddress = missingAddressParts(address, city, district, {
       lastMessage,
       allowUnknown: true,
+      businessHint: String(parsed.notes || ''),
     });
     if (parsed.confirmed && missingAddress.length) {
       parsed.confirmed = false;

@@ -12,9 +12,11 @@ export type AddressMissingPart =
 export interface AddressValidationOptions {
   lastMessage?: string;
   allowUnknown?: boolean;
+  /** AI'nın adres notları ("İş yeri: ..." gibi); bina adı doğrulamasında kullanılır. */
+  businessHint?: string;
 }
 
-const BUSINESS_PLACE = /apartman|apartman[ıi]|iş\s?yeri|is\s?yeri|blok|site|han|plaza|apt|avm|iş\s?merkezi|is\s?merkezi|iş\s?hanı|is\s?hani|servis|dükkan|dukkan|mağaza|magaza|market|ofis|otel|hastane|okul|residence|rezidans/;
+const BUSINESS_PLACE = /apartman|apartman[ıi]|iş\s?yeri|is\s?yeri|blok|site|han|plaza|apt|avm|iş\s?merkezi|is\s?merkezi|iş\s?hanı|is\s?hani|servis|dükkan|dukkan|mağaza|magaza|market|ofis|otel|hastane|okul|residence|rezidans|iletişim|iletisim|ticaret|ticari|gıda|gida|firma|şirket|sirket|işletme|isletme|işletmesi|isletmesi|eczane|klinik/;
 
 function normalize(value: unknown): string {
   return String(value || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
@@ -71,9 +73,11 @@ export function missingAddressParts(
   // İl/ilçe sipariş için zorunludur; "bilmiyorum" ile geçilemez.
   const filtered = missing.filter((part) => part === 'il' || part === 'ilçe' ? true : !unknownFor(part, lastMessage));
 
-  // Müşteri "iş yeri / AVM / servis" gibi açık bir işyeri tarifi verdiyse
+  // Müşteri/notlar "iş yeri / AVM / iletişim / servis" gibi bir işyeri tarifi verdiyse
   // ayrıca bina adı yazmasını zorlamayalım.
-  return filtered.filter((part) => part === 'apartman/işyeri' ? !mentionsBusinessPlace(lastMessage) : true);
+  const businessConfirmed =
+    mentionsBusinessPlace(lastMessage) || mentionsBusinessPlace(String(options.businessHint || ''));
+  return filtered.filter((part) => part === 'apartman/işyeri' ? !businessConfirmed : true);
 }
 
 export function addressMissingPrompt(missing: AddressMissingPart[]): string {
