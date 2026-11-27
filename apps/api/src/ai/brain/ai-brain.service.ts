@@ -55,6 +55,15 @@ export interface BrainOutput {
   sessionClosed?: boolean;
 }
 
+interface BrainSessionState {
+  businessConfirmed?: boolean;
+  companyName?: string;
+  address?: string;
+  city?: string;
+  district?: string;
+  orderTargetId?: string | null;
+}
+
 export interface CallSummary {
   success: boolean;
   productCount: number;
@@ -176,6 +185,16 @@ export class AiBrainService {
     // Oturumda sipariş varsa idempotency uygulanır; ancak order_action="new" ise yeni sipariş açılabilir.
     const existingOrderId = await this.getSessionOrderId(sessionId);
     const recentOrder = await this.orderEngine.findRecentOrderByPhone(input.tenantId, input.phone);
+    const sessionState = await this.getSessionState(sessionId);
+    const updateRequest = !!recentOrder && /(ekle|ilave|güncelle|guncelle|mevcut\s+sipariş|mevcut\s+siparis|siparişime|siparisime|üzerine|uzerine|ekstra)/i.test(lastMessage);
+    const newOrderRequest = /(yeni\s+sipariş|yeni\s+siparis|ayrı\s+sipariş|ayri\s+siparis|başka\s+sipariş|baska\s+siparis)/i.test(lastMessage);
+    if (newOrderRequest) {
+      sessionState.orderTargetId = null;
+      await this.patchSessionState(sessionId, { orderTargetId: null });
+    } else if (updateRequest) {
+      sessionState.orderTargetId = existingOrderId || recentOrder?.id || sessionState.orderTargetId || null;
+      await this.patchSessionState(sessionId, { orderTargetId: sessionState.orderTargetId || null });
+    }
     const contextOrder = existingOrderId
       ? await this.getOrderContext(existingOrderId)
       : recentOrder;
@@ -359,11 +378,12 @@ export class AiBrainService {
     const normalizedPayment = normalizePayment(parsed.payment);
     // AI bazen optional alanlari `null` dondurur; validator `undefined` bekler. Temizle.
     const rawCustomer = (parsed.customer || {}) as Record<string, unknown>;
-    const address = String(parsed.address || rawCustomer.address || '').trim();
-    const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || '').trim();
-    const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || '').trim();
-    const companyName = String(rawCustomer.company_name || '').trim();
+    const address = String(parsed.address || rawCustomer.address || sessionState.address || '').trim();
+    const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || sessionState.city || '').trim();
+    const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || sessionState.district || '').trim();
+    const companyName = String(rawCustomer.company_name || sessionState.companyName || '').trim();
     const businessConfirmed =
+      sessionState.businessConfirmed === true ||
       !!companyName ||
       isBusinessAddressText(lastMessage) ||
       isBusinessAddressText(String(parsed.notes || ''));
@@ -396,13 +416,25 @@ export class AiBrainService {
       parsed.notes = [String(parsed.notes || '').trim(), unknownAddressNote].filter(Boolean).join(' ');
     }
 
+    if (businessConfirmed || address || city || district) {
+      await this.patchSessionState(sessionId, {
+        ...(businessConfirmed ? { businessConfirmed: true } : {}),
+        ...(companyName ? { companyName } : {}),
+        ...(address ? { address } : {}),
+        ...(city ? { city } : {}),
+        ...(district ? { district } : {}),
+      });
+    }
+
     const missingAddress = missingAddressParts(address, city, district, {
       lastMessage,
       allowUnknown: true,
       businessHint: String(parsed.notes || ''),
       businessConfirmed,
     });
-    if (finalIntent && missingAddress.length) {
+    const orderFlow = !!(parsed.products?.length || wantsNew || wantsUpdate || updateRequest);
+    const closingMessage = /^\s*(teşekkür|tesekkur|kolay\s+gelsin|iyi\s+günler|iyi\s+gunler|tamamdır|tamamdir|görüşürüz|gorusuruz|hoşça\s+kal|hosca\s+kal)\b/i.test(lastMessage);
+    if (finalIntent && missingAddress.length && orderFlow && !closingMessage) {
       parsed.confirmed = false;
       const gap = addressMissingPrompt(missingAddress);
       // AI'nın "siparişi oluşturuyorum / doğum günü" gibi erken kapanış cümlelerini
@@ -526,13 +558,19 @@ export class AiBrainService {
     // Step 11: Order Engine (only if validated + confirmed)
     // TOPTAN: AI, ürünlerde tanımlı wholesale_price'ı kullanarak müşteri onayıyla
     // normal sipariş gibi kurar (source=WHOLESALE). Esnafa ayrıca sormaz.
-    const targetOrderId = existingOrderId || (wantsUpdate ? recentOrder?.id : undefined);
+    const stickyTargetId = !wantsNew ? (sessionState.orderTargetId || undefined) : undefined;
+    const effectiveWantsUpdate = wantsUpdate || updateRequest || !!stickyTargetId;
+    const targetOrderId = existingOrderId || stickyTargetId || (effectiveWantsUpdate ? recentOrder?.id : undefined);
     const targetOrderNumber =
       targetOrderId === existingOrderId
         ? existingOrderNumber
-        : recentOrder?.order_number
-          ? String(recentOrder.order_number)
-          : undefined;
+        : targetOrderId === stickyTargetId && recentOrder?.id === stickyTargetId
+          ? recentOrder?.order_number
+            ? String(recentOrder.order_number)
+            : undefined
+          : recentOrder?.order_number
+            ? String(recentOrder.order_number)
+            : undefined;
 
     if (targetOrderId && !wantsNew) {
       // Sipariş sonrası not (ör. "kargocu beni arasın", "bugün kargolansın") kalıcı kaydedilsin.
@@ -657,6 +695,26 @@ export class AiBrainService {
         orderCreated: false,
         sessionId,
         needsHuman: (parsed.confidence || 0) < 50,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        providerUsed,
+        ...routingFields,
+        complaintCreated,
+      };
+    }
+
+    const onlyConfirmationMissing =
+      !validation.valid &&
+      validation.errors.length > 0 &&
+      validation.errors.every((err) => /confirmed|onaylanmad/i.test(err));
+    if (onlyConfirmationMissing && !parsed.confirmed) {
+      return {
+        reply: 'Bilgileriniz tamam. Siparişi onaylıyor musunuz?',
+        confidence: parsed.confidence || 0,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
         maintenanceMode: false,
         afterHours: false,
         duplicateWarning,
@@ -911,11 +969,13 @@ export class AiBrainService {
   }
 
   private async updateSessionOrder(sessionId: string, orderId: string, orderNumber: string) {
+    void orderNumber;
     await this.supabase.db
       .from('conversation_sessions')
       .update({ order_id: orderId })
       .eq('id', sessionId);
-    // Sipariş oluştu/güncellendi: bu oturumun eski takip hatırlatmalarını temizle.
+    await this.patchSessionState(sessionId, { orderTargetId: orderId });
+    // Sipari� olu�tu/g�ncellendi: bu oturumun eski takip hat�rlatmalar�n� temizle.
     await this.supabase.db.from('follow_up_reminders').delete().eq('session_id', sessionId);
   }
 
@@ -924,6 +984,7 @@ export class AiBrainService {
       .from('conversation_sessions')
       .update({ order_id: null })
       .eq('id', sessionId);
+    await this.patchSessionState(sessionId, { orderTargetId: null });
     await this.supabase.db.from('follow_up_reminders').delete().eq('session_id', sessionId);
   }
 
@@ -992,6 +1053,35 @@ export class AiBrainService {
       .eq('phone', digits)
       .maybeSingle();
     return (data?.name as string) || undefined;
+  }
+
+  private async getSessionState(sessionId: string): Promise<BrainSessionState> {
+    const { data } = await this.supabase.db
+      .from('conversation_sessions')
+      .select('session_data')
+      .eq('id', sessionId)
+      .maybeSingle();
+    let raw = (data as { session_data?: unknown } | null)?.session_data;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        raw = null;
+      }
+    }
+    return (raw || {}) as BrainSessionState;
+  }
+
+  private async patchSessionState(sessionId: string, patch: BrainSessionState): Promise<void> {
+    try {
+      const current = await this.getSessionState(sessionId);
+      await this.supabase.db
+        .from('conversation_sessions')
+        .update({ session_data: JSON.stringify({ ...current, ...patch }) })
+        .eq('id', sessionId);
+    } catch {
+      /* yoksay */
+    }
   }
 
   private async getSkipMemory(sessionId: string): Promise<boolean> {
