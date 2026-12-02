@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import OpenAI, { toFile } from 'openai';
 import { SupabaseService } from '../common/supabase.client';
@@ -141,14 +142,20 @@ private readonly campaigns: CampaignsService,
   private readonly pricing: AiPricingService,
   ) {}
 
-  async converse(tenantId: string, text: string, role = 'staff', sessionId?: string): Promise<{ reply: string; pending?: boolean }> {
-    const key = `${tenantId}:${sessionId || 'default'}`;
-    const result = await this.converseInternal(tenantId, text, role, key);
+  async converse(tenantId: string, text: string, role = 'staff', sessionId?: string, userId?: string): Promise<{ reply: string; pending?: boolean }> {
+    const chatSessionId = sessionId || 'default';
+    const key = `${tenantId}:${chatSessionId}`;
+    const persisted = await this.loadChatHistory(tenantId, chatSessionId);
+    const result = await this.converseInternal(tenantId, text, role, key, persisted);
+    await this.saveChatExchange(tenantId, chatSessionId, userId, text, result.reply);
     this.remember(key, text, result.reply);
     return result;
   }
 
-  private async converseInternal(tenantId: string, text: string, role: string, historyKey: string): Promise<{ reply: string; pending?: boolean }> {
+  private async converseInternal(
+    tenantId: string, text: string, role: string, historyKey: string,
+    persisted: { role: 'user' | 'assistant'; content: string }[] = [],
+  ): Promise<{ reply: string; pending?: boolean }> {
     const cfg = await this.aiEmployee.get(tenantId);
     const sal = this.salutation(cfg);
 
@@ -186,7 +193,7 @@ private readonly campaigns: CampaignsService,
     if (fast) return fast;
 
     // 3) DeepSeek
-    const history = this.histories.get(historyKey) || [];
+    const history = persisted.length ? persisted : (this.histories.get(historyKey) || []);
     let parsed: any;
     try {
       parsed = await Promise.race([
@@ -369,24 +376,40 @@ private readonly campaigns: CampaignsService,
       case 'ORDER_DETAIL': {
         const o = await this.findOrder(tenantId, String(params.order_number));
         if (!o) throw new Error(`#${params.order_number} siparişi bulunamadı`);
-        const items = ((o.order_items || []) as any[]).map((it) => `${it.product_name} ${Number(it.quantity).toLocaleString('tr-TR')} ${it.unit || 'ADET'}`).join(', ');
-        return `#${o.order_number} - ${o.customer_name || 'Müşteri'} - ${Number(o.total_price).toLocaleString('tr-TR')} TL - durum: ${statusLabel(o.status)} - ödeme: ${paymentLabel(o.payment_method)} (${paymentStatusLabel(o.payment_status)}) - kanal: ${sourceLabel(o.source)}${o.customer_city ? ' - il: ' + o.customer_city : ''}${o.customer_district ? ' - ilçe: ' + o.customer_district : ''}${items ? ' - ürünler: ' + items : ''}${o.cargo_company ? ' - kargo: ' + o.cargo_company : ''}`;
+        const items = ((o.order_items || []) as any[])
+          .map((it) => `${Number(it.quantity).toLocaleString('tr-TR')} ${it.unit || 'ADET'} ${it.product_name}`)
+          .join(', ');
+        const location = [o.customer_district, o.customer_city].filter(Boolean).join(' / ');
+        const notes = o.customer_note || o.notes || '';
+        const parts = [
+          `${o.customer_name || 'Müşteri'} ${sourceLabel(o.source || o.channel)} kanalından sipariş verdi.`,
+          items ? `Ürünler: ${items}.` : 'Bu siparişte ürün kaydı yok.',
+          `Ödeme: ${paymentLabel(o.payment_method)} (${paymentStatusLabel(o.payment_status)}).`,
+          location ? `Teslimat: ${location}.` : '',
+          `Toplam: ${Number(o.total_price).toLocaleString('tr-TR')} TL.`,
+          `Durum: ${statusLabel(o.status)}.`,
+          notes ? `Not: ${notes}.` : '',
+        ];
+        return `Patron, ${parts.filter(Boolean).join(' ')}`;
       }
       case 'ORDER_LIST': {
         const scope = String(params.scope || 'today').toLowerCase();
         const count = Math.min(Number(params.count) || 10, 25);
         let q = this.supabase.db.from('orders')
-          .select('order_number,status,total_price,payment_method,payment_status,source,created_at,customer_name,customer_city')
+          .select('order_number,status,total_price,payment_method,payment_status,source,customer_name,customer_city,customer_district,order_items(product_name,quantity,unit)')
           .eq('tenant_id', tenantId).is('deleted_at', null);
         if (scope === 'today') { const s = new Date(); s.setHours(0, 0, 0, 0); q = q.gte('created_at', s.toISOString()); }
         else if (scope === 'active') q = q.in('status', ['new', 'approved', 'PAYMENT_WAITING', 'preparing']);
         else if (scope === 'history') q = q.in('status', ['DELIVERED', 'completed', 'cancelled']);
         const { data } = await q.order('created_at', { ascending: false }).limit(count);
         const rows = (data || []) as any[];
-        if (!rows.length) return 'Sipariş bulunamadı.';
-        return `${scope === 'today' ? 'Bugünkü' : scope === 'active' ? 'Aktif' : 'Son'} siparişler: ${rows.length} adet. ` + rows.map((o) =>
-          `#${o.order_number} - ${o.customer_name || 'Müşteri'}${o.customer_city ? ' (' + o.customer_city + ')' : ''} - ${Number(o.total_price).toLocaleString('tr-TR')} TL - ${statusLabel(o.status)} - ${paymentLabel(o.payment_method)} - ${sourceLabel(o.source)}`,
-        ).join(' | ');
+        if (!rows.length) return scope === 'active' ? 'Aktif sipariş yok.' : 'Sipariş bulunamadı.';
+        return `${scope === 'today' ? 'Bugünkü' : scope === 'active' ? 'Aktif' : scope === 'history' ? 'Geçmiş' : 'Son'} siparişler: ${rows.length} adet. ` + rows.map((o) => {
+          const items = ((o.order_items || []) as any[])
+            .map((it) => `${Number(it.quantity).toLocaleString('tr-TR')} ${it.unit || 'ADET'} ${it.product_name}`)
+            .join(', ');
+          return `#${o.order_number} — ${o.customer_name || 'Müşteri'}${o.customer_city ? ' (' + o.customer_city + ')' : ''} — ${items || 'ürün kaydı yok'} — ${Number(o.total_price).toLocaleString('tr-TR')} TL — ${statusLabel(o.status)} — ${paymentLabel(o.payment_method)} — ${sourceLabel(o.source || o.channel)}`;
+        }).join(' | ');
       }
       case 'CUSTOMER_DETAIL': {
         const c = await this.findCustomer(tenantId, String(params.customer));
@@ -574,6 +597,55 @@ private readonly campaigns: CampaignsService,
     }
   }
 
+  private async loadChatHistory(tenantId: string, sessionId: string): Promise<{ role: 'user' | 'assistant'; content: string }[]> {
+    try {
+      const { data } = await this.supabase.db
+        .from('ai_employee_chat_messages')
+        .select('role,content,created_at')
+        .eq('tenant_id', tenantId)
+        .eq('session_id', sessionId)
+        .in('role', ['user', 'assistant'])
+        .order('created_at', { ascending: false })
+        .limit(20);
+      return ((data || []) as any[])
+        .reverse()
+        .map((row) => ({ role: row.role as 'user' | 'assistant', content: String(row.content || '') }))
+        .filter((row) => row.content.trim().length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private async saveChatExchange(tenantId: string, sessionId: string, userId: string | undefined, userText: string, assistantText: string): Promise<void> {
+    try {
+      await this.supabase.db.from('ai_employee_chat_sessions').upsert({
+        tenant_id: tenantId,
+        user_id: userId || null,
+        session_id: sessionId,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'tenant_id,session_id' });
+
+      await this.supabase.db.from('ai_employee_chat_messages').insert([
+        { tenant_id: tenantId, user_id: userId || null, session_id: sessionId, role: 'user', content: userText },
+        { tenant_id: tenantId, user_id: userId || null, session_id: sessionId, role: 'assistant', content: assistantText, natural_reply: assistantText },
+      ]);
+    } catch {
+      /* Hafıza yazılamazsa sohbet devam eder; RAM fallback kullanılır. */
+    }
+  }
+
+  @Cron(CronExpression.EVERY_DAY_AT_3AM)
+  async cleanupChatMemory(): Promise<void> {
+    try {
+      const messageCutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+      const sessionCutoff = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
+      await this.supabase.db.from('ai_employee_chat_messages').delete().lt('created_at', messageCutoff);
+      await this.supabase.db.from('ai_employee_chat_sessions').delete().lt('updated_at', sessionCutoff);
+    } catch {
+      /* Bakım hatası sohbeti etkilemez. */
+    }
+  }
+
   private remember(key: string, user: string, assistant: string): void {
     const list = this.histories.get(key) || [];
     list.push({ role: 'user', content: user.slice(0, 500) }, { role: 'assistant', content: assistant.slice(0, 800) });
@@ -646,7 +718,7 @@ private readonly campaigns: CampaignsService,
     return data?.[0] || null;
   }
   private async findOrder(tenantId: string, orderNumber: string) {
-    const { data } = await this.supabase.db.from('orders').select('id, order_number, status, total_price, customer_name, customer_phone, customer_city, customer_district, customer_address, payment_method, payment_status, source, cargo_company, order_items(product_name, quantity, unit, unit_price, total)').eq('tenant_id', tenantId).is('deleted_at', null).ilike('order_number', `%${orderNumber}%`).limit(1);
+    const { data } = await this.supabase.db.from('orders').select('id, order_number, status, total_price, customer_name, customer_phone, customer_city, customer_district, customer_address, payment_method, payment_status, source, channel, cargo_company, notes, customer_note, order_items(product_name, quantity, unit, unit_price, total)').eq('tenant_id', tenantId).is('deleted_at', null).ilike('order_number', `%${orderNumber}%`).limit(1);
     return data?.[0] || null;
   }
 

@@ -6,6 +6,8 @@ import { getTenantId } from '@/lib/tenant';
 import { unlockAudio, playUrlAndWait, stopPlayback } from '@/lib/voice-playback';
 import { createClapDetector } from '@/lib/clap-detect';
 
+const STT_MODE = String(process.env.NEXT_PUBLIC_AI_EMPLOYEE_STT_MODE || 'server').toLowerCase();
+
 /**
  * AI Çalışanım — konuşma istemcisi (Whisper STT + VAD).
  * İki mod (varsayılan: 2 Alkış + İsim):
@@ -103,6 +105,9 @@ export function AiEmployeeChat() {
   const busyRef = useRef(false); // aynı anda tek kayıt
   const pttAbortRef = useRef<AbortController | null>(null);
   const pttBusyRef = useRef(false);
+  const webSpeechRef = useRef<any>(null);
+  const webSpeechFinalRef = useRef(false);
+  const webSpeechBrokenRef = useRef(false);
   const sessionIdRef = useRef<string>(`s_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
 
   useEffect(() => {
@@ -147,10 +152,16 @@ export function AiEmployeeChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfg?.enabled, cfg?.wake_enabled, sleeping]);
 
+  const stopWebSpeech = () => {
+    try { webSpeechRef.current?.abort?.(); } catch {}
+    webSpeechRef.current = null;
+  };
+
   const stopAll = () => {
     if (restartTimerRef.current) { clearTimeout(restartTimerRef.current); restartTimerRef.current = null; }
     stopClap();
-    stopMicStream();
+    stopWebSpeech();
+    stopWebSpeech(); stopMicStream();
     sessionOpenRef.current = false;
   };
 
@@ -328,7 +339,7 @@ export function AiEmployeeChat() {
       const { blob, speech } = await recordUtterance({ maxMs: 6000, silenceMs: 900, sustainMs: 150, minSpeechMs: 180 });
       if (!aliveRef.current) return;
       if (!blob || !speech) {
-        stopMicStream(); // mik kilidini bırak → clap yeniden başlasın
+        stopWebSpeech(); stopMicStream(); // mik kilidini bırak → clap yeniden başlasın
         setWakeDiag('Ses algılanmadı');
         setWaking(false); setHint('');
         rearmWake();
@@ -344,7 +355,7 @@ export function AiEmployeeChat() {
       if (nameMatches(norm, name, ww)) {
         startSession();
       } else {
-        stopMicStream(); // mik kilidini bırak → clap yeniden başlasın
+        stopWebSpeech(); stopMicStream(); // mik kilidini bırak → clap yeniden başlasın
         setWaking(false); setHint('');
         rearmWake();
       }
@@ -355,12 +366,69 @@ export function AiEmployeeChat() {
     setWaking(false); setSleeping(false); setHint(''); setSessionDiag('');
     sessionOpenRef.current = true;
     bargeCountRef.current = 0;
-    stopMicStream();
+    stopWebSpeech(); stopMicStream();
     try { unlockAudio(); } catch {}
     beginListen();
   };
 
   const beginListen = () => {
+    if (!aliveRef.current || !sessionOpenRef.current || processingRef.current || busyRef.current) return;
+    if (STT_MODE === 'web-speech' && !webSpeechBrokenRef.current) {
+      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SR) { startWebSpeechListen(); return; }
+    }
+    beginListenServer();
+  };
+
+  const startWebSpeechListen = () => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR || webSpeechBrokenRef.current) { beginListenServer(); return; }
+    try {
+      const rec = new SR();
+      webSpeechRef.current = rec;
+      webSpeechFinalRef.current = false;
+      rec.lang = 'tr-TR';
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.onresult = (event: any) => {
+        let finalText = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) finalText += event.results[i][0].transcript;
+        }
+        const t = finalText.trim();
+        if (!t) return;
+        webSpeechFinalRef.current = true;
+        try { rec.stop(); } catch {}
+        setListening(false);
+        if (SLEEP_PHRASES.test(t) && !lastPending) { endSession(); return; }
+        setLastText(t);
+        ask(t);
+      };
+      rec.onerror = (event: any) => {
+        const err = String(event?.error || '');
+        if (err === 'no-speech' || err === 'aborted') return;
+        webSpeechBrokenRef.current = true;
+        try { rec.abort(); } catch {}
+        webSpeechRef.current = null;
+        setSessionDiag('Web Speech kullanılamadı, sunucu STT’ye geçildi');
+        beginListenServer();
+      };
+      rec.onend = () => {
+        webSpeechRef.current = null;
+        if (webSpeechFinalRef.current) return;
+        if (sessionOpenRef.current && !processingRef.current && aliveRef.current) {
+          setTimeout(() => { if (sessionOpenRef.current) startWebSpeechListen(); }, 300);
+        }
+      };
+      rec.start();
+      setListening(true); setMicOn(true);
+    } catch {
+      webSpeechBrokenRef.current = true;
+      beginListenServer();
+    }
+  };
+
+  const beginListenServer = () => {
     if (!aliveRef.current || !sessionOpenRef.current || processingRef.current || busyRef.current) return;
     setListening(true); setMicOn(true);
     (async () => {
@@ -393,7 +461,7 @@ export function AiEmployeeChat() {
   const endSession = () => {
     sessionOpenRef.current = false;
     if (restartTimerRef.current) { clearTimeout(restartTimerRef.current); restartTimerRef.current = null; }
-    stopMicStream(); // realtime/B mik akışını bırak → clap yeniden mik alabilsin (yeniden uyandırma)
+    stopWebSpeech(); stopMicStream(); // realtime/B mik akışını bırak → clap yeniden mik alabilsin (yeniden uyandırma)
     setListening(false); setSleeping(true); setMicOn(false); setHint('');
     setLastReply(''); setLastPending(false); setSessionDiag(''); setPttActive(false);
   };
@@ -533,7 +601,7 @@ export function AiEmployeeChat() {
     unlockAudio();
     if (restartTimerRef.current) { clearTimeout(restartTimerRef.current); restartTimerRef.current = null; }
     stopClap();
-    stopMicStream();
+    stopWebSpeech(); stopMicStream();
     sessionOpenRef.current = false;
     setSleeping(false); setListening(true); setMicOn(true); setPttActive(true);
     setHint(''); setSessionDiag('Dinliyorum...');
@@ -566,7 +634,7 @@ export function AiEmployeeChat() {
       pttBusyRef.current = false;
       pttAbortRef.current = null;
       if (aliveRef.current) {
-        stopMicStream();
+        stopWebSpeech(); stopMicStream();
         sessionOpenRef.current = false;
         setListening(false); setMicOn(false); setSleeping(true); setPttActive(false);
       }

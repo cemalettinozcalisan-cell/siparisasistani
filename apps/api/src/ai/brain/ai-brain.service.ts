@@ -192,12 +192,15 @@ export class AiBrainService {
 
     // Oturumda sipariş varsa idempotency uygulanır; ancak order_action="new" ise yeni sipariş açılabilir.
     const sessionState = await this.getSessionState(sessionId);
-    const freshSession = sessionState.skipMemory === true;
+    const sessionOrderId = await this.getSessionOrderId(sessionId);
+    const isWhatsApp = input.channel === 'whatsapp';
+    // WhatsApp testinde yeni oturum ilk siparişa kadar taze sayılır; telefon davranışı korunur.
+    const freshSession = sessionState.skipMemory === true && (!isWhatsApp || !sessionOrderId);
     const recentOrder = await this.orderEngine.findRecentOrderByPhone(input.tenantId, input.phone);
-    const existingOrderId = freshSession ? undefined : await this.getSessionOrderId(sessionId);
+    const existingOrderId = freshSession && !isWhatsApp ? undefined : sessionOrderId;
     const updateRequest = !!recentOrder && /(ekle|ilave|güncelle|guncelle|mevcut\s+sipariş|mevcut\s+siparis|siparişime|siparisime|üzerine|uzerine|ekstra)/i.test(lastMessage);
     const newOrderRequest = /(yeni\s+sipariş|yeni\s+siparis|ayrı\s+sipariş|ayri\s+siparis|başka\s+sipariş|baska\s+siparis)/i.test(lastMessage);
-    if (newOrderRequest || (freshSession && !updateRequest)) {
+    if (newOrderRequest || (isWhatsApp && freshSession && !updateRequest)) {
       sessionState.orderTargetId = null;
       sessionState.pendingUpdate = false;
       sessionState.products = [];
@@ -223,7 +226,7 @@ export class AiBrainService {
       sessionState.pendingUpdate = true;
       await this.patchSessionState(sessionId, { orderTargetId: sessionState.orderTargetId || null, pendingUpdate: true });
     }
-    const contextOrder = freshSession && !updateRequest
+    const contextOrder = isWhatsApp && freshSession && !updateRequest
       ? undefined
       : existingOrderId
         ? await this.getOrderContext(existingOrderId)
@@ -378,8 +381,9 @@ export class AiBrainService {
     const wantsNew =
       orderAction === 'new' &&
       (newOrderRequest ||
-        freshSession ||
-        (!existingOrderId && !sessionState.orderTargetId));
+        (isWhatsApp
+          ? freshSession
+          : (!existingOrderId && !sessionState.orderTargetId && !recentOrder)));
     const wantsUpdate = orderAction === 'update';
 
     // IBAN dekontu beklenirken doğum günü/numara söylenmesin (model prompt kuralını atlarsa).
@@ -662,7 +666,7 @@ export class AiBrainService {
             ? String(recentOrder.order_number)
             : undefined;
 
-    const postOrderAck = !!targetOrderId && !wantsNew && !freshSession && !updateRequest && !sessionState.pendingUpdate && !infoRequest && (affirmation || closingMessage);
+    const postOrderAck = !!targetOrderId && !wantsNew && !(isWhatsApp && freshSession) && !updateRequest && !sessionState.pendingUpdate && !infoRequest && (affirmation || closingMessage);
     if (postOrderAck) {
       return {
         reply: targetOrderNumber
@@ -953,6 +957,7 @@ export class AiBrainService {
             district,
             products: orderInput.products || [],
             total: order.total_price,
+            forceBirthday: input.channel === 'whatsapp' && skipMemory && process.env.TEST_FORCE_BIRTHDAY_ON_NEW_SESSION === 'true',
           });
         }
         return {
@@ -1534,6 +1539,7 @@ export class AiBrainService {
     district: string;
     products: { product_name: string; quantity: number; unit?: string }[];
     total: number;
+    forceBirthday?: boolean;
   }): Promise<string> {
     const paymentLabel = params.payment === 'iban'
       ? 'Havale/EFT'
@@ -1561,7 +1567,7 @@ export class AiBrainService {
     } catch {
     }
     lines.push(`Toplam: ${total.toLocaleString('tr-TR')} TL`);
-    if (!(await this.hasKnownBirthday(params.tenantId, params.phone))) {
+    if (params.forceBirthday || !(await this.hasKnownBirthday(params.tenantId, params.phone))) {
       const hitap = params.customerName ? `${params.customerName} Bey/Hanım, ` : '';
       lines.push('', `${hitap}doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.`);
     }

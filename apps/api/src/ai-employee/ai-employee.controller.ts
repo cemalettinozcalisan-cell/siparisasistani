@@ -66,8 +66,9 @@ export class AiEmployeeController {
   @Roles('owner', 'manager')
   @Post(':tenantId/conversation')
   async converse(@Param('tenantId') tenantId: string, @Body() body: { text: string; sessionId?: string }, @Req() req: Request) {
-    const role = ((req as any).user as any)?.role || 'staff';
-    return this.conversation.converse(tenantId, String(body?.text || '').trim(), role, body?.sessionId);
+    const user = (req as any).user as any;
+    const role = user?.role || 'staff';
+    return this.conversation.converse(tenantId, String(body?.text || '').trim(), role, body?.sessionId, user?.userId);
   }
 
   @Roles('owner', 'manager')
