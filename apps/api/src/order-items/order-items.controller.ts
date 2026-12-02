@@ -1,5 +1,7 @@
-import { Controller, Get, Param } from '@nestjs/common';
+import { Controller, Get, Param, Req, UseGuards } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
+import { TenantGuard } from '../auth/tenant.guard';
+import { Roles } from '../auth/roles.decorator';
 
 const MOCK_ITEMS: Record<string, Record<string, unknown>[]> = {
   'ord-001': [{ product_name: 'Dana Parmak Sucuk', quantity: 2, unit: 'KG', unit_price: 890, total: 1780 }],
@@ -24,13 +26,26 @@ const MOCK_ITEMS: Record<string, Record<string, unknown>[]> = {
   'ord-025': [{ product_name: 'Dana Parmak Sucuk', quantity: 1, unit: 'KG', unit_price: 890, total: 890 }, { product_name: 'Kangal Sucuk', quantity: 1, unit: 'KG', unit_price: 750, total: 750 }, { product_name: 'Haşhaş Ezmesi', quantity: 1, unit: 'KG', unit_price: 120, total: 120 }],
 };
 
+@UseGuards(TenantGuard)
 @Controller('order-items')
 export class OrderItemsController {
   constructor(private readonly supabase: SupabaseService) {}
 
+  @Roles('owner', 'manager', 'staff')
   @Get(':orderId')
-  async getItems(@Param('orderId') orderId: string) {
+  async getItems(@Param('orderId') orderId: string, @Req() req: any) {
     try {
+      const tenantId = String(req?.user?.tenantId || '');
+      if (!tenantId) return [];
+
+      const { data: order } = await this.supabase.db
+        .from('orders')
+        .select('id')
+        .eq('id', orderId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      if (!order) return [];
+
       const { data } = await this.supabase.db
         .from('order_items')
         .select('product_name, quantity, unit, unit_price, total')

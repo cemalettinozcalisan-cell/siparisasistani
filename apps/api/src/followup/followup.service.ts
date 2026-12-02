@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
+import { runEgressJob } from '../common/egress-context';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { TimelineService } from '../timeline/timeline.service';
 
@@ -54,7 +55,9 @@ export class FollowUpService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    this.checkInterval = setInterval(() => this.processFollowUps(), 60000);
+    this.checkInterval = setInterval(() => {
+      void runEgressJob('followup', () => this.processFollowUps());
+    }, 60000);
     this.logger.log(`FollowUpEngine started with ${RULES.length} rules`);
   }
 

@@ -2,6 +2,7 @@ import { Module, NestModule, MiddlewareConsumer } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { RateLimiterMiddleware } from './common/rate-limiter';
+import { EgressContextMiddleware } from './common/egress-context.middleware';
 import { EventBusModule } from './event-bus/event-bus.module';
 import { OrderEngineModule } from './order-engine/order-engine.module';
 import { AiModule } from './ai/ai.module';
@@ -154,10 +155,10 @@ import { ProductsModule } from './common/products.module';
     ProductsController,
     SettingsController,
   ],
-  providers: [SupabaseService],
+  providers: [SupabaseService, EgressContextMiddleware],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(RateLimiterMiddleware).forRoutes('*');
+    consumer.apply(EgressContextMiddleware, RateLimiterMiddleware).forRoutes('*');
   }
 }

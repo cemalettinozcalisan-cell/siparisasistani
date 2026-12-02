@@ -1,6 +1,8 @@
-import { Controller, Get, Post, Param, Query, Body, Logger } from '@nestjs/common';
+import { Controller, Get, Post, Param, Query, Body, Logger, UseGuards } from '@nestjs/common';
 import { ConversationsService } from './conversations.service';
 import { SupabaseService } from '../common/supabase.client';
+import { TenantGuard } from '../auth/tenant.guard';
+import { Roles } from '../auth/roles.decorator';
 
 const MOCK_AUDIT = [
   { user_message: 'Merhaba 2 kilo sucuk istiyorum', raw_response: '{"intent":"ORDER","reply":"Merhaba, siparişinizi alabilir miyim? Adınız ve soyadınız nedir?","customer":{"name":""}}', confidence: 95, created_at: new Date().toISOString() },
@@ -16,6 +18,7 @@ const MOCK_WHATSAPP = [
   { id: 'w5', direction: 'incoming', body: 'Tamam teslim adresim aynı', created_at: new Date(Date.now() - 120000).toISOString() },
 ];
 
+@UseGuards(TenantGuard)
 @Controller('conversations')
 export class ConversationsController {
   private readonly logger = new Logger(ConversationsController.name);
@@ -24,11 +27,14 @@ export class ConversationsController {
     private readonly supabase: SupabaseService,
   ) {}
 
+  @Roles('owner', 'manager', 'staff')
   @Get(':tenantId')
   async list(@Param('tenantId') tenantId: string, @Query('limit') limit?: string) {
-    return this.service.getConversations(tenantId, limit ? parseInt(limit) : 50);
+    const safeLimit = Math.min(Math.max(parseInt(limit || '50') || 50, 1), 100);
+    return this.service.getConversations(tenantId, safeLimit);
   }
 
+  @Roles('owner', 'manager', 'staff')
   @Get('detail/:tenantId/:sessionId')
   async detail(@Param('tenantId') tenantId: string, @Param('sessionId') sessionId: string) {
     try {
@@ -97,6 +103,7 @@ export class ConversationsController {
       const { data: recordings } = await this.supabase.db
         .from('call_recordings')
         .select('*')
+        .eq('tenant_id', tenantId)
         .eq('session_id', sessionId)
         .order('created_at', { ascending: false })
         .limit(1);
@@ -217,6 +224,7 @@ export class ConversationsController {
     };
   }
 
+  @Roles('owner')
   @Post('seed')
   async seedDemo(@Body() body: { tenantId: string }) {
     const tid = body.tenantId;

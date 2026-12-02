@@ -16,6 +16,8 @@ export interface AddressValidationOptions {
   businessHint?: string;
   /** AI parsed customer.company_name veya açık işyeri niyeti. */
   businessConfirmed?: boolean;
+  /** WhatsApp/metin kanalinda apartman, kapi no ve kat/daire zorunlu degil. */
+  optionalBuildingDetails?: boolean;
 }
 
 const BUSINESS_PLACE = /apartman|apartman[ıi]|blok|site|han|plaza|apt|avm|residence|rezidans/;
@@ -68,10 +70,12 @@ export function missingAddressParts(
 
   if (!/mahalle|mah\./.test(a)) missing.push('mahalle');
   if (!/sokak|cadde|bulvar|sok\.|cad\./.test(a)) missing.push('sokak/cadde');
+  if (!options.optionalBuildingDetails) {
   if (!BUSINESS_PLACE.test(a)) missing.push('apartman/işyeri');
   if (!/(no|numara|kap[ıi])\s*[:.]?\s*\d+/i.test(a)) missing.push('kapı no');
   if (!/(?:\bkat\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*kat\b|\bdaire\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*daire\b)/i.test(a)) {
     missing.push('kat/daire');
+  }
   }
   if (!city || !String(city).trim()) missing.push('il');
   if (!district || !String(district).trim()) missing.push('ilçe');

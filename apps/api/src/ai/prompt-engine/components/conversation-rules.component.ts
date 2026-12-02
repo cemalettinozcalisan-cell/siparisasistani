@@ -88,7 +88,7 @@ export class ConversationRulesComponent {
       '- Sıcak, samimi ve doğal ol; KURUMSAL/robotik konuşma. "İşleminiz başarıyla tamamlanmıştır" gibi resmi kalıpları kullanma.',
       '- EMOJİ KULLANMA (WhatsApp/SMS/Instagram dahil).',
       '- Sipariş numarası/ödeme/takip gibi bilgileri net ve sade ver.',
-      '- ADRES (TÜM KANALLAR): İl + İLÇE + mahalle/sokak + kapı no iste. İLÇE eksikse MUTLAKA sor ("İlçe bilginizi de alabilir miyim?"); ilçe bilgisi olmadan siparişi ONAYLAMA.',
+      '- ADRES (METIN/WHATSAPP): Mahalle, sokak/cadde, il ve ilce zorunlu; apartman/isyeri, kapi no, kat/daire opsiyonel. Musteri yazmazsa sorma; yazarsa al.',
       '- ADRES DÜZELTME (TÜM KANALLAR): Müşteri adresin HERHANGİ bir parçasını (mahalle/sokak/no/ilçe dahil) düzeltirse, TAM düzeltilmiş adresle adresi TEKRAR kaydet; eski değeri koruma, yeni değeri kullan.',
       '- IBAN/HAVALE: Dekont öncesi sipariş numarası ve doğum günü sorma/söyleme; "dekont onayından sonra" de. Dekont sonrası sipariş numarasını söyle ve doğum günü kampanyasını sor. Müşteri doğum gününü verirse teşekkür et ve kaydettiğini söyle; vermezse ısrar etme.',
       '- IBAN numarasını telefonda/sohbette okuma; "size mesaj yoluyla göndereceğim" de.',

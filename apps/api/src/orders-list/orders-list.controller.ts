@@ -24,11 +24,17 @@ export class OrdersListController {
     @Query('source') source?: string,
     @Query('q') q?: string,
     @Query('limit') limit?: string,
+    @Query('items') items?: string,
   ) {
     try {
+      const includeItems = items !== 'false';
+      const columns = [
+        'id, order_number, total_price, status, channel, source, created_at, notes, customer_note, cargo_company, cargo_status, tracking_number, payment_method, payment_status, customer_name, customer_phone, customer_address, customer_city, customer_district, customer:customer_id(name, phone, city, address)',
+        includeItems ? 'items:order_items(product_name, quantity, unit, unit_price)' : '',
+      ].filter(Boolean).join(', ');
       let query = this.supabase.db
         .from('orders')
-        .select('id, order_number, total_price, status, channel, source, created_at, notes, customer_note, cargo_company, cargo_status, tracking_number, payment_method, payment_status, customer_name, customer_phone, customer_address, customer_city, customer_district, customer:customer_id(name, phone, city, address), items:order_items(product_name, quantity, unit, unit_price)')
+        .select(columns)
         .eq('tenant_id', tenantId)
         .order('created_at', { ascending: false });
 
@@ -40,12 +46,13 @@ export class OrdersListController {
       if (source && source !== 'all') query = query.eq('source', source.toUpperCase());
       if (q) query = query.or(`order_number.ilike.%${q}%`);
 
-      const { data, error } = await query.limit(parseInt(limit || '100'));
+      const safeLimit = Math.min(Math.max(parseInt(limit || '100') || 100, 1), 500);
+      const { data, error } = await query.limit(safeLimit);
       if (error) {
         this.logger.error(`Supabase query error: ${JSON.stringify(error)}`);
         return this.getMockOrders(source);
       }
-      const rawOrders = data || [];
+      const rawOrders = (data || []) as unknown as Record<string, unknown>[];
 
       const results = rawOrders.map((o: Record<string, unknown>) => ({
         id: o.id, order_number: o.order_number, total_price: o.total_price,
@@ -65,15 +72,8 @@ export class OrdersListController {
         customer_company: (o.customer as Record<string, unknown>)?.company_name || '',
       }));
 
-      const demoChannels = this.getMockOrders(source);
-      const existingIds = new Set(results.map((r) => r.id));
-      const injected = demoChannels.filter((d) => !existingIds.has(d.id));
-      const merged = [...results, ...injected].sort((a, b) =>
-        new Date(String(b.created_at)).getTime() - new Date(String(a.created_at)).getTime()
-      );
-
-      if (source && source !== 'all') return merged.filter((o) => o.source === source);
-      return merged;
+      if (source && source !== 'all') return results.filter((o) => o.source === source);
+      return results;
     } catch (e) {
       this.logger.warn(`Orders list Supabase query failed: ${String(e)}, returning mock`);
       return this.getMockOrders(source);

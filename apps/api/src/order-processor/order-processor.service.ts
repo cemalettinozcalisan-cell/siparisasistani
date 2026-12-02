@@ -103,9 +103,24 @@ export class OrderProcessorService {
 
     // 6. Update session if exists
     if (input.sessionId) {
+      const { data: sessionRow } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('session_data')
+        .eq('id', input.sessionId)
+        .maybeSingle();
+      let previousState: Record<string, unknown> = {};
+      const rawState = (sessionRow as { session_data?: unknown } | null)?.session_data;
+      if (typeof rawState === 'string') {
+        try { previousState = JSON.parse(rawState) as Record<string, unknown>; } catch { previousState = {}; }
+      } else if (rawState && typeof rawState === 'object') {
+        previousState = rawState as Record<string, unknown>;
+      }
       await this.supabase.db
         .from('conversation_sessions')
-        .update({ status: 'completed', session_data: { order_id: order.id, order_number: orderNumber } })
+        .update({
+          status: 'completed',
+          session_data: { ...previousState, order_id: order.id, order_number: orderNumber },
+        })
         .eq('id', input.sessionId);
     }
 

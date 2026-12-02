@@ -5,7 +5,8 @@
     "dev": "turbo dev",
     "build": "turbo build",
     "lint": "turbo lint",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package",
+    "egress:top": "node scripts/egress-top.js"
   },
   "workspaces": [
     "apps/*",

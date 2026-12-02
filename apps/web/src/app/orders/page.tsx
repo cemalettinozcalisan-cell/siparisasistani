@@ -152,7 +152,6 @@ function OrdersPageContent() {
   const [items, setItems] = useState<OrderItem[]>([]);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [notification, setNotification] = useState<{ id: string; name: string } | null>(null);
-  const [prevIds, setPrevIds] = useState<Set<string>>(new Set());
   const [showEdit, setShowEdit] = useState(false);
   const [editForm, setEditForm] = useState<Record<string, string>>({});
   const [editItems, setEditItems] = useState<OrderItem[]>([]);
@@ -166,6 +165,8 @@ function OrdersPageContent() {
   const [products, setProducts] = useState<Array<{ productName: string; unit: string; price: number }>>([]);
   const [productSearch, setProductSearch] = useState<Record<number, { open: boolean; query: string }>>({});
   const audioCtx = useRef<AudioContext | null>(null);
+  const prevIdsRef = useRef<Set<string>>(new Set());
+  const inFlightRef = useRef(false);
   const tid = getTenantId();
 
   useEffect(() => {
@@ -202,18 +203,21 @@ function OrdersPageContent() {
   }, [soundEnabled]);
 
   const loadOrders = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const params = new URLSearchParams();
       if (filterChannel !== 'all') params.set('source', filterChannel);
-      params.set('limit', '500');
+      params.set('limit', '100');
+      params.set('items', 'false');
       const res = await fetch(`/api/orders-list/${tid}?${params.toString()}`, { headers: authHeaders() });
       const data = await res.json();
       if (Array.isArray(data)) {
         const newOrders = data as Order[];
         const newIds = new Set(newOrders.map((o) => o.id));
-        if (prevIds.size > 0) {
+        if (prevIdsRef.current.size > 0) {
           for (const o of newOrders) {
-            if (!prevIds.has(o.id)) {
+            if (!prevIdsRef.current.has(o.id)) {
               setNotification({ id: o.id, name: o.customer_name || 'Yeni Müşteri' });
               beep();
               setTimeout(() => setNotification(null), 4000);
@@ -221,18 +225,26 @@ function OrdersPageContent() {
             }
           }
         }
-        setPrevIds(newIds);
+        prevIdsRef.current = newIds;
         setOrders(newOrders);
       }
-    } catch (e) { console.error(e); }
-  }, [filterChannel, prevIds, beep]);
+    } catch (e) { console.error(e); } finally { inFlightRef.current = false; }
+  }, [filterChannel, beep]);
 
   useEffect(() => {
-    loadOrders();
-    const interval = setInterval(loadOrders, 10000);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') void loadOrders();
+    };
+    refreshIfVisible();
+    const interval = setInterval(refreshIfVisible, 60000);
     const onRefresh = () => { void loadOrders(); };
     window.addEventListener('data-refresh', onRefresh);
-    return () => { clearInterval(interval); window.removeEventListener('data-refresh', onRefresh); };
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('data-refresh', onRefresh);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
   }, [loadOrders]);
 
   // Sync tab from sidebar clicks (URL changes but component doesn't re-mount)

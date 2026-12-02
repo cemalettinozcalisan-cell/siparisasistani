@@ -17,10 +17,15 @@ export class NetgsmSmsProvider implements OutboundChannel {
   }
 
   async isConfigured(): Promise<boolean> {
-    return Boolean(
+    const hasVerimor = Boolean(
+      (this.config.get<string>('VERIMOR_SMS_USERNAME') || process.env.VERIMOR_SMS_USERNAME) &&
+      (this.config.get<string>('VERIMOR_SMS_PASSWORD') || process.env.VERIMOR_SMS_PASSWORD),
+    );
+    const hasNetgsm = Boolean(
       this.config.get<string>('NETGSM_USERNAME') &&
       this.config.get<string>('NETGSM_PASSWORD'),
     );
+    return hasVerimor || hasNetgsm;
   }
 
   async send(message: OutboundMessage): Promise<OutboundSendResult> {
@@ -42,8 +47,8 @@ export class NetgsmSmsProvider implements OutboundChannel {
   async healthCheck(): Promise<OutboundHealth> {
     const configured = await this.isConfigured();
     if (!configured) {
-      return { healthy: false, configured, message: 'NetGSM hesabı tanımlı değil' };
+      return { healthy: false, configured, message: 'Verimor/NetGSM SMS hesabı tanımlı değil' };
     }
-    return { healthy: true, configured, message: 'OK' };
+    return { healthy: true, configured, message: 'Verimor SMS OK' };
   }
 }

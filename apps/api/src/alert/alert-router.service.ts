@@ -2,23 +2,30 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as nodemailer from 'nodemailer';
 import { SupabaseService } from '../common/supabase.client';
+import { runEgressJob } from '../common/egress-context';
 import { OutboundService } from '../messages/outbound.service';
 
 @Injectable()
 export class AlertRouterService {
   private readonly logger = new Logger(AlertRouterService.name);
+  private settingsCache: { data: Record<string, unknown> | null; at: number } | null = null;
+  private readonly settingsTtlMs = 30000;
 
   constructor(
     private readonly supabase: SupabaseService,
     private readonly outbound: OutboundService,
   ) {}
 
-  /** Owner bildirim ayarlarını okur (tek satır) */
+  /** Owner bildirim ayarlarını okur (tek satır, 30 sn cache). */
   async getSettings() {
+    if (this.settingsCache && Date.now() - this.settingsCache.at < this.settingsTtlMs) {
+      return this.settingsCache.data;
+    }
     const { data } = await this.supabase.db
       .from('admin_alert_settings')
       .select('*')
-      .single();
+      .maybeSingle();
+    this.settingsCache = { data: (data as Record<string, unknown> | null) || null, at: Date.now() };
     return data || null;
   }
 
@@ -41,6 +48,7 @@ export class AlertRouterService {
       .select('*')
       .single();
     if (error) throw new Error(error.message);
+    this.settingsCache = { data: (data as Record<string, unknown> | null) || null, at: Date.now() };
     return data;
   }
 
@@ -51,6 +59,10 @@ export class AlertRouterService {
    */
   @Cron('*/2 * * * * *')
   async processPendingAlerts() {
+    return runEgressJob('alert-router', () => this.processPendingAlertsInternal());
+  }
+
+  private async processPendingAlertsInternal() {
     const settings = await this.getSettings();
     if (!settings) return;
 

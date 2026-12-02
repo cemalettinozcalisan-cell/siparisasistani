@@ -2,6 +2,7 @@ import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, Forbi
 import { Reflector } from '@nestjs/core';
 import { AuthService } from './auth.service';
 import { ROLES_KEY } from './roles.decorator';
+import { egressContext } from '../common/egress-context';
 
 @Injectable()
 export class TenantGuard implements CanActivate {
@@ -56,6 +57,8 @@ export class TenantGuard implements CanActivate {
 
       // Attach user info to request
       (request as any).user = session;
+      const ctx = egressContext.getStore();
+      if (ctx) ctx.tenantId = session.tenantId;
       return true;
     } catch (e) {
       if (e instanceof UnauthorizedException || e instanceof ForbiddenException) throw e;

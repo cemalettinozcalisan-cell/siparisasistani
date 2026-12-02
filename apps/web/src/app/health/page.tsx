@@ -6,6 +6,13 @@ import { useEffect, useState, useRef } from 'react';
 import { Activity, Database, MessageSquare, Phone, PhoneCall, Brain, Clock, TrendingUp, Zap, AlertTriangle, ArrowUpRight, Instagram, Users, ShoppingBag } from 'lucide-react';
 import { WhatsAppIcon, ChannelIconType } from '@/components/channel-icons';
 
+function authHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem('auth_token');
+    return token ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } : { 'Content-Type': 'application/json' };
+  } catch { return { 'Content-Type': 'application/json' }; }
+}
+
 interface ServiceInfo { name: string; status: 'ok' | 'down' | 'not_configured'; tip: string; techName?: string; }
 
 interface HealthData {
@@ -87,7 +94,7 @@ export default function HealthPage() {
 
   const load = async () => {
     const [h, l, u, r] = await Promise.all([
-      fetch(`/api/health/${tid}`).then(r => r.json()).catch(() => null),
+      fetch(`/api/health/${tid}`, { headers: authHeaders() }).then(r => r.json()).catch(() => null),
       fetch(`/api/license/${tid}`).then(r => r.json()).catch(() => null),
       fetch(`/api/saas/usage/${tid}`).then(r => r.json()).catch(() => null),
       fetch(`/api/kvkk/retention/${tid}`).then(r => r.json()).catch(() => null),

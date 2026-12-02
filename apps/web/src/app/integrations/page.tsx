@@ -7,11 +7,18 @@ import { PhoneCall, Instagram, MessageSquare, Globe, Printer, Save, Settings2, C
 import { WhatsAppIcon } from '@/components/channel-icons';
 import Link from 'next/link';
 
+function authHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem('auth_token');
+    return token ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } : { 'Content-Type': 'application/json' };
+  } catch { return { 'Content-Type': 'application/json' }; }
+}
+
 const CHANNELS = [
   { key: 'whatsapp_enabled', provider: 'meta_whatsapp', label: 'WhatsApp', icon: WhatsAppIcon, desc: 'WhatsApp Business API ile sipariş alma', color: 'bg-emerald-500', ring: 'ring-emerald-500/20' },
   { key: 'instagram_enabled', provider: 'meta_instagram', label: 'Instagram DM', icon: Instagram, desc: 'Instagram Direct Message ile sipariş alma', color: 'bg-gradient-to-br from-pink-500 to-purple-600', ring: 'ring-pink-500/20' },
-  { key: 'phone_enabled', provider: 'netgsm', label: 'Telefon (Voice AI)', icon: PhoneCall, desc: 'NetGSM üzerinden sesli arama ile sipariş', color: 'bg-blue-500', ring: 'ring-blue-500/20' },
-  { key: 'sms_enabled', provider: 'netgsm', label: 'SMS Sipariş', icon: MessageSquare, desc: 'Kısa mesaj (SMS) ile sipariş alma', color: 'bg-orange-500', ring: 'ring-orange-500/20' },
+  { key: 'phone_enabled', provider: null, label: 'Telefon (Voice AI)', icon: PhoneCall, desc: 'NetGSM üzerinden sesli arama ile sipariş', color: 'bg-blue-500', ring: 'ring-blue-500/20' },
+  { key: 'sms_enabled', provider: null, label: 'SMS Sipariş', icon: MessageSquare, desc: 'Kısa mesaj (SMS) ile sipariş alma', color: 'bg-orange-500', ring: 'ring-orange-500/20' },
   { key: 'voice_enabled', provider: 'elevenlabs', label: 'Yapay Ses (ElevenLabs)', icon: Volume2, desc: 'Doğal insan sesiyle müşterilerle konuşma', color: 'bg-violet-500', ring: 'ring-violet-500/20' },
   { key: 'website_enabled', provider: null, label: 'Web Sitesi', icon: Globe, desc: 'WooCommerce / Shopify / İdeasoft entegrasyonu', color: 'bg-sky-600', ring: 'ring-sky-500/20' },
 ];
@@ -42,8 +49,8 @@ export default function IntegrationsPage() {
   }, []);
 
   useEffect(() => {
-    fetch(`/api/settings/${tid}`).then((r) => r.json()).then((d) => setSettings(d)).catch(() => {});
-    fetch(`/api/api-keys/${tid}`)
+    fetch(`/api/settings/${tid}`, { headers: authHeaders() }).then((r) => r.json()).then((d) => setSettings(d)).catch(() => {});
+    fetch(`/api/api-keys/${tid}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((data) => {
         const map: Record<string, Record<string, unknown>> = {};
@@ -55,7 +62,7 @@ export default function IntegrationsPage() {
         setApiKeys(map);
       })
       .catch(() => {});
-    fetch(`/api/cargo/integrations/${tid}`)
+    fetch(`/api/cargo/integrations/${tid}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (Array.isArray(data)) setCargoInts(data);
@@ -80,7 +87,7 @@ export default function IntegrationsPage() {
     try {
       await fetch(`/api/settings/${tid}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(),
         body: JSON.stringify(settings),
       });
       setSaved(true);
@@ -105,7 +112,7 @@ export default function IntegrationsPage() {
     setTestPrinting(true);
     setTestPrintResult(null);
     try {
-      const res = await fetch(`/api/print/test/${tid}`, { method: 'POST' });
+      const res = await fetch(`/api/print/test/${tid}`, { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       setTestPrintResult(data.success ? 'success' : 'error');
     } catch {
@@ -140,7 +147,7 @@ export default function IntegrationsPage() {
     if (!body.api_key) body.enabled = false;
     await fetch(`/api/cargo/integrations/${tid}/${company}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify(body),
     });
     setCargoEdit((prev) => {
@@ -153,7 +160,7 @@ export default function IntegrationsPage() {
       delete next[company];
       return next;
     });
-    const res = await fetch(`/api/cargo/integrations/${tid}`);
+    const res = await fetch(`/api/cargo/integrations/${tid}`, { headers: authHeaders() });
     const data = await res.json();
     if (Array.isArray(data)) setCargoInts(data);
   };
@@ -162,7 +169,7 @@ export default function IntegrationsPage() {
     setTestingCargo(company);
     setCargoTestResult((prev) => ({ ...prev, [company]: '' }));
     try {
-      const res = await fetch(`/api/cargo/integrations/${tid}/${company}/test`, { method: 'POST' });
+      const res = await fetch(`/api/cargo/integrations/${tid}/${company}/test`, { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       setCargoTestResult((prev) => ({ ...prev, [company]: data.success ? 'success' : 'error' }));
     } catch {
@@ -172,8 +179,8 @@ export default function IntegrationsPage() {
   };
 
   const setDefaultCargo = async (company: string) => {
-    await fetch(`/api/cargo/integrations/${tid}/${company}/default`, { method: 'POST' });
-    const res = await fetch(`/api/cargo/integrations/${tid}`);
+    await fetch(`/api/cargo/integrations/${tid}/${company}/default`, { method: 'POST', headers: authHeaders() });
+    const res = await fetch(`/api/cargo/integrations/${tid}`, { headers: authHeaders() });
     const data = await res.json();
     if (Array.isArray(data)) setCargoInts(data);
   };
@@ -299,7 +306,7 @@ export default function IntegrationsPage() {
             </div>
           </div>
           <button
-            onClick={async () => { const res = await fetch(`/api/cargo/integrations/${tid}`); const data = await res.json(); if (Array.isArray(data)) setCargoInts(data); }}
+            onClick={async () => { const res = await fetch(`/api/cargo/integrations/${tid}`, { headers: authHeaders() }); const data = await res.json(); if (Array.isArray(data)) setCargoInts(data); }}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Yenile

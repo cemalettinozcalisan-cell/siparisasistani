@@ -1,6 +1,9 @@
-import { Controller, Get, Param } from '@nestjs/common';
+import { Controller, Get, Param, UseGuards } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
+import { TenantGuard } from '../auth/tenant.guard';
+import { Roles } from '../auth/roles.decorator';
 
+@UseGuards(TenantGuard)
 @Controller('health')
 export class HealthController {
   constructor(private readonly supabase: SupabaseService) {}
@@ -27,6 +30,7 @@ export class HealthController {
     };
   }
 
+  @Roles('owner', 'manager', 'staff')
   @Get(':tenantId')
   async getHealth(@Param('tenantId') tenantId: string) {
     const today = new Date();
@@ -53,7 +57,8 @@ export class HealthController {
 
       this.supabase.db
         .from('order_items')
-        .select('product_name, quantity'),
+        .select('product_name, quantity, orders!inner(tenant_id)')
+        .eq('orders.tenant_id', tenantId),
     ]);
 
     // --- service status from env ---

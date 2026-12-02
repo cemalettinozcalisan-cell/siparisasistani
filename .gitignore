@@ -3,6 +3,7 @@ dist/
 .next/
 .env
 .env.local
+.env*.backup-*
 *.log
 .DS_Store
 Thumbs.db

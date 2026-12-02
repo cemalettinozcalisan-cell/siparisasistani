@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { SupabaseService } from '../common/supabase.client';
+import { runEgressJob } from '../common/egress-context';
 import { OutboundChannelFactory } from './outbound.factory';
 import { OutboundChannelName } from './outbound-channel.interface';
 import { ChannelHealthService } from '../channel-health/channel-health.service';
@@ -32,7 +33,9 @@ export class OutboundWorker implements OnModuleInit {
 
   @Cron('*/15 * * * * *')
   async processQueues() {
-    await Promise.all([this.processWhatsappMessages(), this.processGroupEvents()]);
+    return runEgressJob('outbound-worker', async () => {
+      await Promise.all([this.processWhatsappMessages(), this.processGroupEvents()]);
+    });
   }
 
   private async processWhatsappMessages(): Promise<void> {

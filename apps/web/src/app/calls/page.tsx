@@ -6,6 +6,13 @@ import { WhatsAppIcon } from '@/components/channel-icons';
 import { useSearchParams } from 'next/navigation';
 import { getTenantId } from '@/lib/tenant';
 
+function authHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem('auth_token');
+    return token ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } : { 'Content-Type': 'application/json' };
+  } catch { return { 'Content-Type': 'application/json' }; }
+}
+
 interface Conversation {
   id: string; type: string; channel: string; phone: string;
   username?: string; sessionLabel?: string; status: string; duration?: number;
@@ -276,7 +283,7 @@ function CallsContent() {
   const load = useCallback(async () => {
     if (!tid) return;
     try {
-      const res = await fetch(`/api/conversations/${tid}?limit=100`);
+      const res = await fetch(`/api/conversations/${tid}?limit=50`, { headers: authHeaders() });
       const data = await res.json();
       setConversations(Array.isArray(data) ? data : []);
     } catch (e) { console.error(e); }
@@ -287,7 +294,7 @@ function CallsContent() {
     const onRefresh = () => { void load(); };
     window.addEventListener('data-refresh', onRefresh);
     // Tarayıcı-bağımsız yedek: SSE çalışmasa bile en geç 12 sn'de güncellenir
-    const iv = setInterval(() => { void load(); }, 12000);
+    const iv = setInterval(() => { void load(); }, 30000);
     return () => { window.removeEventListener('data-refresh', onRefresh); clearInterval(iv); };
   }, [load]);
 
@@ -312,7 +319,7 @@ function CallsContent() {
   const fetchDetail = async (sessionId: string) => {
     setDetailLoading(true);
     try {
-      const res = await fetch(`/api/conversations/detail/${tid}/${sessionId}`);
+      const res = await fetch(`/api/conversations/detail/${tid}/${sessionId}`, { headers: authHeaders() });
       setDetail(await res.json());
     } catch { setDetail(null); }
     setDetailLoading(false);

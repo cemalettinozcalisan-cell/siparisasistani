@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { createClient } from '@supabase/supabase-js';
 import { SupabaseService } from '../common/supabase.client';
+import { runEgressJob } from '../common/egress-context';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -44,8 +45,12 @@ export class BackupService {
 
   @Cron(CronExpression.EVERY_DAY_AT_4AM)
   async autoBackup() {
+    if (process.env.BACKUP_AUTO_ENABLED !== 'true') {
+      this.logger.log('Daily auto-backup disabled (BACKUP_AUTO_ENABLED != true)');
+      return;
+    }
     this.logger.log('Daily auto-backup started');
-    await this.runBackup();
+    await runEgressJob('backup', () => this.runBackup());
   }
 
   async runBackup(): Promise<{ path: string; size: number; tables: Record<string, number> }> {

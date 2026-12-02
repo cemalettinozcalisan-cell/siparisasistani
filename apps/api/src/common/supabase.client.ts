@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { SupabaseEgressInstrumentation } from './supabase-egress';
 
 @Injectable()
 export class SupabaseService implements OnModuleInit {
@@ -17,7 +18,7 @@ export class SupabaseService implements OnModuleInit {
     } else {
       this.logger.warn('SUPABASE_URL not set — using mock data');
     }
-    this.client = createClient(url, key);
+    this.client = new SupabaseEgressInstrumentation().wrap(createClient(url, key));
   }
 
   get db() {

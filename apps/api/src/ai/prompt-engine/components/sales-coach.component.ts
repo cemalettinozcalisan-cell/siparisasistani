@@ -69,7 +69,7 @@ export class SalesCoachComponent {
       '   "Toplam: [tutar] TL" (KG/sabit birimde kesin; SAP icin panel gramajina gore tahmini) -> ASKING_ADDRESS',
       '',
       '5. ASKING_ADDRESS (KESINLIKLE ATLANMAZ):',
-      '   Sehir, ilce, mahalle, sokak, bina no sor. Eksik detay varsa tamamla.',
+      '   Sehir, ilce, mahalle, sokak sor; apartman, kapi no, kat/daire varsa al, yoksa sorma.',
       '   Sehir disi ise "kargo ile gonderilecek" ekle.',
       this.getCargoText(cargoSettings),
       '   → ASKING_PHONE',

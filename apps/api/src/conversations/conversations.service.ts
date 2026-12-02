@@ -53,6 +53,7 @@ export class ConversationsService {
         const { data: orderRows } = await this.supabase.db
           .from('orders')
           .select('id, order_number, total_price')
+          .eq('tenant_id', tenantId)
           .in('id', orderIds).limit(orderIds.length);
         (orderRows || []).forEach((o: Record<string, unknown>) => {
           ordersById.set(o.id as string, o);
@@ -133,14 +134,7 @@ export class ConversationsService {
       // Sort by created_at descending
       results.sort((a, b) => new Date(b.createdAt as string).getTime() - new Date(a.createdAt as string).getTime());
 
-      const final = results.slice(0, limit);
-      // Gerçek + sahte testleri BİRLEŞTİR (sistem boş görünmesin; yeterli gerçek test olunca mock temizlenecek).
-      const mock = this.getMockConversations();
-      const existingIds = new Set(final.map((r) => r.id));
-      const merged = [...final, ...mock.filter((m) => !existingIds.has(m.id))].sort(
-        (a, b) => new Date(b.createdAt as string).getTime() - new Date(a.createdAt as string).getTime(),
-      );
-      return merged;
+      return results.slice(0, limit);
     } catch (e) {
       this.logger.warn('Supabase query failed, returning mock data');
       return this.getMockConversations();
