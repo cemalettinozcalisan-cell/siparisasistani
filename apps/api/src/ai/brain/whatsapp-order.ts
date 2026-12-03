@@ -24,7 +24,12 @@ export interface TextPaymentResolution {
 }
 
 const normalize = (value: unknown): string =>
-  String(value ?? '').toLocaleLowerCase('tr-TR').trim();
+  String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/ı/g, 'i');
 
 const hasKapida = (text: string): boolean => /kap.?da/.test(text);
 const hasKart = (text: string): boolean => /(kart|kredi|credit|card)/.test(text);

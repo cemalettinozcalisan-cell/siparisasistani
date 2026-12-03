@@ -103,6 +103,8 @@ export class ChannelHealthService {
       .eq('tenant_id', tenantId)
       .eq('channel', channel)
       .is('resolved_at', null)
+      .order('fired_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     if (open) return; // aynı kanal için açık uyarı zaten var
@@ -222,6 +224,8 @@ export class ChannelHealthService {
       .eq('channel', channel)
       .eq('alert_type', kind)
       .is('resolved_at', null)
+      .order('fired_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
     if (existing.data) return;
 
@@ -384,6 +388,8 @@ export class ChannelHealthService {
       .eq('channel', channel)
       .eq('alert_type', code)
       .is('resolved_at', null)
+      .order('fired_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
     if (existing) return;
 

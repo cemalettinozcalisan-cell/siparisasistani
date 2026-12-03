@@ -185,7 +185,20 @@ export class WhatsappService {
     }
 
     const aiReply = (result.reply || '').trim();
-    if (!aiReply) return;
+    if (!aiReply) {
+      if (effectiveSessionId && result.sessionClosed) {
+        await this.supabase.db
+          .from('conversation_sessions')
+          .update({
+            status: 'completed',
+            end_reason: 'goodbye',
+            ended_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', effectiveSessionId);
+      }
+      return;
+    }
 
     const storedMessages = [...history, { role: 'assistant', content: aiReply }];
     if (effectiveSessionId) {

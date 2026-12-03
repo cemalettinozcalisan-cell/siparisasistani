@@ -109,6 +109,8 @@ export class TaskDefinitionComponent {
       tasks.push('', '[ŞU ANKİ ADIM] Kampanya - Özel kampanya veya teklif sun.');
     } else if (ctx.currentState === 'FINAL_CONFIRMATION') {
       tasks.push('', '[ŞU ANKİ ADIM] Son Onay - Tüm bilgileri topla ve siparişi tamamla.');
+    } else if ((ctx.currentState === 'ORDER_CREATED' || ctx.currentState === 'GOODBYE') && ctx.birthdaySaved) {
+      tasks.push('', '[CURRENT STEP] Order complete; birthday is already saved. Do NOT ask for birthday again. Give one short farewell. If the customer asks a question, answer it instead.');
     } else if (ctx.currentState === 'ORDER_CREATED' || ctx.currentState === 'GOODBYE') {
       tasks.push('', '[ŞU ANKİ ADIM] Veda - Doğum günü sor, fatura davranışına göre fatura bilgisi iste (never ise sorma), konuşmayı bitir.');
     }

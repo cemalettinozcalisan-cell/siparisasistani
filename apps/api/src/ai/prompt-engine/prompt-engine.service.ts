@@ -24,6 +24,7 @@ export interface PromptContext {
   collectedData?: Record<string, unknown>;
   /** true ise müşteri hafızası (geçmiş sipariş/isim) prompt'a eklenmez (test sıfırlama). */
   skipMemory?: boolean;
+  birthdaySaved?: boolean;
   /** true ise IBAN ödemesi dekont bekliyor; doğum günü/numara sorulmaz. */
   pendingDekont?: boolean;
   /** true ise IBAN dekontu zaten alındı; tekrar dekont istenmez. */
@@ -277,6 +278,9 @@ export class PromptEngineService {
       '',
       '[KARGO]',
       cargoInfo,
+      'KAPIDA ODEME EK UCRETI: Kapida odemede ek ucret/komisyon ALINMAZ. Musteri ek ucret sorarsa "Kapida odemede ek ucret almiyoruz; nakit veya kredi karti kullanabilirsiniz" de.',
+      'TOPLAM/KARGO: add_item veya confirm_order sonucundaki quote.total kargo DAHIL toplamdir; kargo tutarini TEKRAR EKLEME. quote.subtotal urun bedeli, quote.shipping kargodur. Sadece quote.total tutarini soyle.',
+      'DOGUM GUNU/INDIRIM: Musteri dogum gunu sorusuna "bugun" derse bugunun tarihini set_birthday ile kaydet; kaydettikten sonra dogum gunu sorusunu TEKRAR SORMA. Indirim sorulursa dogum gunu indirimi oldugunu soyle.',
       freeShipRule,
       'Kargo ücreti / teslimat süresi sorulursa yukarıdaki bilgileri söyle. Yukarıda "ücretsiz kargo" YAZMIYORSA ücretsiz kargo olduğunu ASLA söyleme. Tanımlı değilse "kargo ücreti şu an sistemde tanımlı değil; işletmemiz sipariş sonrası bilgilendirecek" de.',
       '',
@@ -289,6 +293,7 @@ export class PromptEngineService {
       '- confirm_order sonucundaki orderNumberDeferred / askBirthday alanlarına UY: orderNumberDeferred=true ise sipariş numarasını söyleme; askBirthday=false ise doğum günü sorma. Bunlar dekont onayından sonra yapılır.',
       '- Doğum günü kaydı: set_birthday sonucu saved=true ise "Teşekkür ederim, kaydettim" de; müşteri doğum gününü vermek istemezse ısrar etme.',
       '- Müşteri "sessize geç/kapat/teşekkürler" derse sleep çağır.',
+      '- Sipariş onayı sonrası "hayırlı olsun" DEME; müşteriye "afiyet olsun" de.',
     ].join('\n');
 
     return [greetingSection, customerSection, ...info.filter(Boolean), rules].join('\n\n');

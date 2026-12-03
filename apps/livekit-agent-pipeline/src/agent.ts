@@ -55,6 +55,7 @@ const NAMES_C = [
 ];
 const PRONUNCIATION_FIXES: Array<[RegExp, string]> = [
   [/\bhavale\b/gi, 'havâle'],
+  [/\bhayırlı\s+olsun\b/gi, 'afiyet olsun'],
   ...NAMES_C.map(
     (n) => [new RegExp(`\\b${n}\\b`, 'gi'), n.replace(/^C/i, 'J')] as [RegExp, string],
   ),
@@ -680,6 +681,7 @@ export default defineAgent({
     let lastToolAt = 0;
     let birthdayPending = false;
     let birthdayNudged = false;
+    const birthdayAnswerTimeoutMs = Number(process.env.BIRTHDAY_ANSWER_TIMEOUT_MS || 4000) || 4000;
     const agent = new OrderAiPipelineAgent({
       instructions: systemInstruction,
       tools: buildOrderTools(tenantId, sessionId, (action, result) => {
@@ -785,8 +787,8 @@ export default defineAgent({
         lastToolAt = 0;
         void recoverFromToolGap();
       }
-      // P3-nudge: onaydan sonra müşteri 0.5 sn sessiz kalırsa doğum gününü sor (tek kez).
-      if (birthdayPending && !birthdayNudged && !agentBusy && !userSpeaking && silenceSince && Date.now() - silenceSince > 500) {
+      // P3-nudge: onaydan sonra müşteriye doğum günü cevabı için süre tanı (varsayılan 4 sn, tek kez).
+      if (birthdayPending && !birthdayNudged && !agentBusy && !userSpeaking && silenceSince && Date.now() - silenceSince > birthdayAnswerTimeoutMs) {
         birthdayNudged = true;
         nudgeBirthday();
       }

@@ -44,6 +44,42 @@ function toIsoDate(day: number, month: number, year: number): string | null {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function addDaysLocal(days: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return toIsoDate(date.getDate(), date.getMonth() + 1, date.getFullYear())!;
+}
+
+export interface BirthdayIntent {
+  iso: string;
+  relative: boolean;
+}
+
+/**
+ * Dogum gunu ifadesini tarih + goreli/goreli olmayan bilgisine cevirir.
+ * "bugun", "yarin", "3 gun sonra", "haftaya" goreli; "3 Ocak 1980" acik tarih.
+ */
+export function parseBirthdayIntent(value: unknown): BirthdayIntent | null {
+  const raw = foldTr(String(value ?? '').trim());
+  if (!raw) return null;
+
+  if (/\bbugun\b/.test(raw)) return { iso: addDaysLocal(0), relative: true };
+  if (/\byarin\b/.test(raw)) return { iso: addDaysLocal(1), relative: true };
+
+  const daysLater = raw.match(/(\d{1,2})\s*gun\s*sonra\b/);
+  if (daysLater) {
+    const days = Number(daysLater[1]);
+    if (days >= 0 && days <= 31) return { iso: addDaysLocal(days), relative: true };
+  }
+
+  if (/\bhaftaya\b|\bonumuzdeki\s+hafta\b|\bgelecek\s+hafta\b/.test(raw)) {
+    return { iso: addDaysLocal(7), relative: true };
+  }
+
+  const iso = parseBirthday(value);
+  return iso ? { iso, relative: false } : null;
+}
+
 /**
  * Doğum gününü ISO (YYYY-MM-DD) formata çevirir: "24-02-1988", "1988-02-24", "24 Şubat 1988".
  * Çözülemeyen değerlerde `null` döner.
@@ -52,10 +88,18 @@ export function parseBirthday(value: unknown): string | null {
   const raw = foldTr(String(value ?? '').trim());
   if (!raw) return null;
 
+  if (/^(bugun|today)$/.test(raw)) {
+    const now = new Date();
+    return toIsoDate(now.getDate(), now.getMonth() + 1, now.getFullYear());
+  }
+
   let m = raw.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
   if (m) return toIsoDate(Number(m[3]), Number(m[2]), Number(m[1]));
 
   m = raw.match(/^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/);
+  if (m) return toIsoDate(Number(m[1]), Number(m[2]), Number(m[3]));
+
+  m = raw.match(/^(\d{1,2})\s+(\d{1,2})\s+(\d{4})$/);
   if (m) return toIsoDate(Number(m[1]), Number(m[2]), Number(m[3]));
 
   m = raw.match(/^(\d{1,2})\s+([a-z]+)\s+(\d{4})$/);

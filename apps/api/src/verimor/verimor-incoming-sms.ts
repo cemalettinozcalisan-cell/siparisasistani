@@ -167,6 +167,16 @@ export class VerimorIncomingSms {
           })
           .eq('id', effectiveSessionId);
         await this.sms.sendSms(rawPhone, aiReply);
+      } else if ((result as { sessionClosed?: boolean }).sessionClosed) {
+        await this.supabase.db
+          .from('conversation_sessions')
+          .update({
+            status: 'completed',
+            end_reason: 'goodbye',
+            ended_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', effectiveSessionId);
       }
 
       return { received: true, replySent: !!aiReply, sessionId: effectiveSessionId };

@@ -92,8 +92,16 @@ function parseBirthdayArg(args: Record<string, unknown>): string | null {
   if (Number.isFinite(nd) && Number.isFinite(nm) && Number.isFinite(ny) && nd && nm && ny) {
     return toIsoDate(nd, nm, ny);
   }
-  const raw = String(args.birthday || args.date || args.value || '').trim().toLocaleLowerCase('tr-TR');
+  const raw = String(args.birthday || args.date || args.value || '')
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
   if (!raw) return null;
+  if (/^(bugun|today)$/.test(raw)) {
+    const now = new Date();
+    return toIsoDate(now.getDate(), now.getMonth() + 1, now.getFullYear());
+  }
   let m = raw.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
   if (m) return toIsoDate(Number(m[3]), Number(m[2]), Number(m[1]));
   m = raw.match(/^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/);
@@ -233,9 +241,24 @@ export class OrderAiToolsService {
           try {
             total = await this.orderEngine.calculateTotal({ products: d.products } as AiOrderInput, tenantId);
           } catch { /* yoksay */ }
+          let quote: { subtotal: number; shipping: number; total: number; free_shipping: boolean; items: unknown[] } | null = null;
+          try {
+            const q = await this.pricing.quote(tenantId, d.products);
+            quote = { subtotal: q.subtotal, shipping: q.shipping, total: q.total, free_shipping: q.free_shipping, items: q.items };
+            total = q.total;
+          } catch { /* yoksay */ }
           const hasSap = d.products.some((p) => String(p.unit || '').toUpperCase() === 'SAP');
           const pricing = hasSap ? (total > 0 ? 'estimated' : 'pending') : 'exact';
-          return { ok: true, result: { products: d.products, total, pricing } };
+          return {
+            ok: true,
+            result: {
+              products: d.products,
+              total,
+              pricing,
+              quote,
+              pricingNote: 'total kargo dahildir; kargo tekrar EKLENMEZ. Urun bedeli quote.subtotal, kargo quote.shipping.',
+            },
+          };
         }
         case 'set_address': {
           const address = String(args.address || '').trim();
@@ -279,7 +302,16 @@ export class OrderAiToolsService {
           const p = normPayment(args.payment ?? args.method);
           if (!p) return { ok: false, error: 'geçersiz ödeme yöntemi (iban|website|paytr|iyzico|cash_on_delivery|kapida_kart)' };
           d.payment = p;
-          return { ok: true, result: { payment: p } };
+          const cod = p === 'cash_on_delivery' || p === 'kapida_kart';
+          return {
+            ok: true,
+            result: {
+              payment: p,
+              note: cod
+                ? 'Kapida odemede ek ucret/komisyon alinmaz; kargo ucreti ayri ve net tutara dahildir.'
+                : undefined,
+            },
+          };
         }
         case 'set_invoice': {
           const company_name = String(args.company_name || args.company || args.firma || '').trim();

@@ -670,6 +670,33 @@ export class OrderEngineService {
       : null;
   }
 
+  /** Aynı telefon numarasına ait bekleyen IBAN siparişlerini listeler. */
+  async findAwaitingDekontOrders(
+    tenantId: string,
+    phone: string,
+  ): Promise<{ id: string; order_number?: string; customer_name?: string }[]> {
+    const variants = this.phoneVariants(phone);
+    if (!variants.length) return [];
+
+    const { data } = await this.supabase.db
+      .from('orders')
+      .select('id, order_number, customer_name')
+      .eq('tenant_id', tenantId)
+      .eq('payment_method', 'iban')
+      .in('payment_status', ['awaiting_dekont', 'waiting'])
+      .neq('status', 'cancelled')
+      .gte('created_at', new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString())
+      .in('customer_phone', variants)
+      .order('created_at', { ascending: false })
+      .limit(10);
+
+    return (data || []).map((order) => ({
+      id: String(order.id),
+      order_number: (order as Record<string, unknown>).order_number as string | undefined,
+      customer_name: (order as Record<string, unknown>).customer_name as string | undefined,
+    }));
+  }
+
   /** Telefonun son 7 gündeki en son siparişi (yeni sipariş / mevcut siparişe ekleme ayrımı için). */
   async findRecentOrderByPhone(
     tenantId: string,

@@ -11,10 +11,11 @@ import { ComplaintProcessorService } from '../../complaint-processor/complaint-p
 import { CargoTrackingService } from '../../cargo-tracking/cargo-tracking.service';
 import { SupabaseService } from '../../common/supabase.client';
 import { ChannelHealthService } from '../../channel-health/channel-health.service';
-import { parseBirthday } from '../order-normalize';
+import { parseBirthday, parseBirthdayIntent } from '../order-normalize';
 import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './whatsapp-order';
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
+import { customerSalutation } from '../../common/customer-salutation';
 import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts } from '../../common/address';
 
 export interface BrainInput {
@@ -58,6 +59,7 @@ export interface BrainOutput {
 
 interface BrainSessionState {
   skipMemory?: boolean;
+  birthdaySaved?: boolean;
   businessConfirmed?: boolean;
   companyName?: string;
   customerName?: string;
@@ -200,7 +202,18 @@ export class AiBrainService {
     const existingOrderId = freshSession && !isWhatsApp ? undefined : sessionOrderId;
     const updateRequest = !!recentOrder && /(ekle|ilave|güncelle|guncelle|mevcut\s+sipariş|mevcut\s+siparis|siparişime|siparisime|üzerine|uzerine|ekstra)/i.test(lastMessage);
     const newOrderRequest = /(yeni\s+sipariş|yeni\s+siparis|ayrı\s+sipariş|ayri\s+siparis|başka\s+sipariş|baska\s+siparis)/i.test(lastMessage);
-    if (newOrderRequest || (isWhatsApp && freshSession && !updateRequest)) {
+    // Taze WhatsApp oturumunda her turda taslagi sifirlama. Aksi halde
+    // "Havale" secildikten sonraki onay mesajinda payment/address kaybolur.
+    const hasDraft = !!(
+      sessionState.products?.length ||
+      sessionState.payment ||
+      sessionState.paymentRaw ||
+      sessionState.paymentGroup ||
+      sessionState.address ||
+      sessionState.city ||
+      sessionState.district
+    );
+    if (newOrderRequest || (isWhatsApp && freshSession && !updateRequest && !hasDraft)) {
       sessionState.orderTargetId = null;
       sessionState.pendingUpdate = false;
       sessionState.products = [];
@@ -289,6 +302,30 @@ export class AiBrainService {
     );
     if (cancelReply) return cancelReply;
 
+    const closingReply = await this.maybeHandleTextClosing(input, lastMessage, sessionId, duplicateWarning);
+    if (closingReply) return closingReply;
+
+    const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
+    if (pendingIbanReply) return pendingIbanReply;
+
+    const cargoReply = await this.maybeHandleCargoQuestion(
+      input,
+      lastMessage,
+      sessionId,
+      existingOrderId,
+      contextOrder,
+      sessionState.products,
+      settings,
+      duplicateWarning,
+    );
+    if (cargoReply) return cargoReply;
+
+    const paymentFeeReply = await this.maybeHandlePaymentFeeQuestion(input, lastMessage, sessionId, duplicateWarning);
+    if (paymentFeeReply) return paymentFeeReply;
+
+    const birthdayReply = await this.maybeHandleBirthdayFollowUp(input, lastMessage, sessionId, duplicateWarning);
+    if (birthdayReply) return birthdayReply;
+
     // Step 5: Prompt
     const tenantName = await this.getTenantName(input.tenantId);
     const skipMemory = await this.getSkipMemory(sessionId);
@@ -304,6 +341,7 @@ export class AiBrainService {
       channel: input.channel,
       currentState: this.detectState(input.messages),
       skipMemory,
+      birthdaySaved: sessionState.birthdaySaved === true,
       pendingDekont,
       dekontReceived,
       lastOrder,
@@ -476,10 +514,17 @@ export class AiBrainService {
       identity_number: rawCustomer.identity_number ? String(rawCustomer.identity_number) : undefined,
     };
 
-    // Onay es anlamlilari: "evet / tamam / tamamdir / onayliyorum / kabul ediyorum / olur"
-    // Bilgiler tamamsa onay sayilir (telefon kanalindaki davranisla ayni).
+    // Metin kanallarinda "evet/tamam" tek basina final onay degildir; once son
+    // asistan mesaji acikca siparis onayi istemis olmalidir. Telefon akisinda
+    // mesaj gecmisi olmadigi icin eski davranis korunur.
+    const lastAssistantText = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const awaitingFinalConfirmation = input.channel === 'phone' ||
+      /(sipari[s\u015f]inizi onayl[i\u0131]yor musunuz|sipari[s\u015f]i onayl[i\u0131]yor musunuz|sipari[s\u015f]inizi olu[s\u015f]tural[i\u0131]m m[i\u0131]|sipari[s\u015f]i olu[s\u015f]tural[i\u0131]m m[i\u0131]|onayl[i\u0131]yor musunuz)/i.test(lastAssistantText);
     const negativeConfirmation = /(onaylam|istemiyorum|vazge)/i.test(lastMessage);
-    const affirmation = !negativeConfirmation && /(onay|kabul|evet|tamam|olur|olu[s\u015f]tur|olustur)/i.test(lastMessage);
+    const affirmation = !negativeConfirmation && awaitingFinalConfirmation &&
+      /(onay|kabul|evet|tamam|olur|olu[s\u015f]tur|olustur)/i.test(lastMessage);
     const explicitCreate = affirmation;
     const userWantsFinal = affirmation || explicitCreate;
     const aiWantsFinal = /(siparişiniz oluşturuldu|siparişinizi oluşturuyorum|onayınızla siparişinizi oluşturuyorum|son bir kez|onaylıyor musunuz|onaylıyorsanız siparişinizi oluşturuyorum)/i.test(
@@ -518,13 +563,22 @@ export class AiBrainService {
     });
     const addressComplete = !!address && missingAddress.length === 0;
     const orderFlow = !!(parsed.products?.length || wantsNew || wantsUpdate || updateRequest);
-    const farewell = /^\s*(te[s\u015f]ekk[u\u00fc]r|tesekkur|kolay\s+gelsin|iyi\s+g[u\u00fc]nler|iyi\s+gunler|g[o\u00f6]r[u\u00fc][s\u015f][u\u00fc]r[u\u00fc]z|gorusuruz|ho[s\u015f][c\u00e7]a\s+kal|hosca\s+kal|kendinize\s+iyi\s+bak)\b/i.test(lastMessage);
+    const foldedLastMessage = foldTr(lastMessage);
+    const questionInMessage = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(foldedLastMessage);
+    const birthdayInMessage = /(do[g\u011f]um|birthday)/i.test(foldedLastMessage);
+    const farewell = !questionInMessage && !birthdayInMessage &&
+      /^\s*(te[s\u015f]ekk[u\u00fc]r|tesekkur|kolay\s+gelsin|iyi\s+g[u\u00fc]nler|iyi\s+gunler|g[o\u00f6]r[u\u00fc][s\u015f][u\u00fc]r[u\u00fc]z|gorusuruz|ho[s\u015f][c\u00e7]a\s+kal|hosca\s+kal|kendinize\s+iyi\s+bak)\b/i.test(foldedLastMessage);
     const closingMessage = farewell && !affirmation;
     if (closingMessage) {
       parsed.confirmed = false;
       parsed.reply = 'Rica ederim, kolay gelsin.';
     }
     parsed.reply = this.stripBirthdayQuestion(parsed.reply, lastMessage);
+    if (!parsed.reply) {
+      parsed.reply = closingMessage
+        ? 'Rica ederim, size iyi g\u00fcnler dilerim.'
+        : 'Buyrun efendim, size nas\u0131l yard\u0131mc\u0131 olabilirim?';
+    }
     const addressBlocked = orderFlow && !!effectiveName && !addressComplete && !closingMessage && !infoRequest;
     if (addressBlocked) {
       parsed.confirmed = false;
@@ -578,6 +632,7 @@ export class AiBrainService {
         input.tenantId,
         parsed.customer?.phone || input.phone,
         parsed.customer.birthday,
+        sessionId,
       );
     }
 
@@ -666,7 +721,12 @@ export class AiBrainService {
             ? String(recentOrder.order_number)
             : undefined;
 
-    const postOrderAck = !!targetOrderId && !wantsNew && !(isWhatsApp && freshSession) && !updateRequest && !sessionState.pendingUpdate && !infoRequest && (affirmation || closingMessage);
+    const birthdayContext = /(do[g\u011f]um|birthday|kutlu olsun)/i.test(lastAssistantText) ||
+      /(\d{1,2}[./\s]\d{1,2}[./\s]\d{4}|\d{1,2}\s+[a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+\s+\d{4}).*(do[g\u011f]ru|teyit)/i.test(
+        foldTr(lastAssistantText),
+      );
+    const postOrderAck = !!targetOrderId && !wantsNew && !(isWhatsApp && freshSession) && !updateRequest &&
+      !sessionState.pendingUpdate && !infoRequest && !birthdayContext && (affirmation || closingMessage);
     if (postOrderAck) {
       return {
         reply: targetOrderNumber
@@ -829,6 +889,7 @@ export class AiBrainService {
       orderFlow &&
       addressComplete &&
       !!normalizedPayment &&
+      (!existingOrderId || wantsNew) &&
       !parsed.confirmed;
     if (readyButUnconfirmed) {
       const summaryLines: string[] = ['Sipari\u015f \u00f6zeti:'];
@@ -856,6 +917,12 @@ export class AiBrainService {
           })),
         );
         if (summaryQuote.items.length) {
+          const priced = summaryQuote.items.map((item) => {
+            const unit = String(item.unit || 'KG').toUpperCase();
+            const qty = Number(item.quantity || 0).toLocaleString('tr-TR');
+            return `- ${qty} ${unit} ${item.product_name}: ${Number(item.total || 0).toLocaleString('tr-TR')} TL`;
+          });
+          summaryLines.splice(1, (parsed.products || []).length, ...priced);
           summaryLines.push(`- Kargo: ${summaryQuote.free_shipping ? '\u00dccretsiz' : `${summaryQuote.shipping.toLocaleString('tr-TR')} TL`}`);
           summaryLines.push(`Toplam: ${summaryQuote.total.toLocaleString('tr-TR')} TL`);
         }
@@ -1386,7 +1453,12 @@ export class AiBrainService {
     return false;
   }
 
-  private async persistBirthday(tenantId: string, phone: string, birthday?: string): Promise<void> {
+  private async persistBirthday(
+    tenantId: string,
+    phone: string,
+    birthday?: string,
+    sessionId?: string,
+  ): Promise<void> {
     const iso = parseBirthday(birthday);
     const digits = String(phone || '').replace(/\D/g, '');
     if (!iso || !digits) return;
@@ -1396,6 +1468,7 @@ export class AiBrainService {
         .update({ birth_date: iso })
         .eq('tenant_id', tenantId)
         .eq('phone', digits);
+      if (sessionId) await this.patchSessionState(sessionId, { birthdaySaved: true });
     } catch {
       /* yoksay */
     }
@@ -1493,13 +1566,18 @@ export class AiBrainService {
   private stripBirthdayQuestion(reply: string | undefined, lastMessage: string): string {
     const text = String(reply || '');
     if (/(dogum|do\u011fum|birthday)/i.test(lastMessage)) return text;
-    return text
-      .replace(/(?:Bu\s+arada\s+)?do[g\u011f]um\s+g[u\u00fc]n[u\u00fc]n[u\u00fc]z[u\u00fc]\s+[o\u00f6][g\u011f]renebilir\s+miyim[^.?!\n]*[.?!]?/gi, '')
-      .replace(/[\u00d6O]zel\s+g[u\u00fc]n[u\u00fc]n[u\u00fc]zde\s+size\s+s[u\u00fc]rpriz\s+indirim\s+yapmak\s+isteriz[.?!]?/gi, '')
+    const cleaned = text
+      .replace(/[^.!?\n]*(?:do[gğ]um\s+g[üu]n[üu]|do[gğ]um\s+tarih)[^.!?\n]*[.!?]?/gi, '')
+      .replace(/[ÖO]zel\s+g[üu]n[üu]n[üu]zde\s+siz[üu]\s+s[üu]rpriz\s+indirim\s+yapmak\s+isteriz[.?!]?/gi, '')
       .replace(/[,.]?\s*bu\s+arada\s+efendim[.!?]?/gi, '')
-      .replace(/[,;]\s*$/g, '')
+      .replace(/[,.;!?]\s*$/g, '')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+    // "Hakan Bey" / "Ahmet Bey" gibi sadece hitap kaldiysa gonderilmesin.
+    const withoutFiller = cleaned.replace(/^(tabii|efendim|peki|tamam|buyrun)[,\s]+/i, '').trim();
+    const nameOnly = /^[A-Za-z\u00c7\u011e\u0130\u00d6\u015e\u00dc\u00e7\u011f\u0131\u00f6\u015f\u00fc' -]+(?:\s+(?:Bey|Han\u0131m))\s*(?:[,\s]+efendim)?\s*[.!]?$/i.test(withoutFiller);
+    if (nameOnly) return '';
+    return cleaned;
   }
 
   private stripPricingSummary(reply: string | undefined): string {
@@ -1516,16 +1594,28 @@ export class AiBrainService {
   }
 
   private applyPricingSummary(reply: string | undefined, quote: OrderPricingQuote): string {
-    const cleaned = this.stripPricingSummary(reply);
-    if (/(?:toplam|tutar)\s*[:]?\s*[\d.,]+\s*TL/i.test(cleaned)) return cleaned;
-    const lines = cleaned ? cleaned.split(/\r?\n/) : [];
-    const shipping = quote.free_shipping
-      ? 'Kargo: \u00dccretsiz'
-      : quote.shipping > 0
-        ? `Kargo: ${quote.shipping.toLocaleString('tr-TR')} TL`
-        : '';
-    const total = `Toplam: ${quote.total.toLocaleString('tr-TR')} TL`;
-    return [...lines, shipping, total].filter(Boolean).join('\n');
+    const lines: string[] = [];
+    for (const item of quote.items) {
+      const unit = String(item.unit || 'KG').toUpperCase();
+      const qty = Number(item.quantity || 0).toLocaleString('tr-TR');
+      lines.push(`- ${qty} ${unit} ${item.product_name}: ${Number(item.total || 0).toLocaleString('tr-TR')} TL`);
+    }
+    lines.push(
+      quote.free_shipping
+        ? '- Kargo: Ucretsiz'
+        : quote.shipping > 0
+          ? `- Kargo: ${quote.shipping.toLocaleString('tr-TR')} TL`
+          : '- Kargo: 0 TL',
+    );
+    lines.push('', `Toplam: ${quote.total.toLocaleString('tr-TR')} TL`);
+
+    // Modelin kendi fiyat/kargo cumlesini at; sadece soru/yonlendirme satirlarini koru.
+    const question = String(reply || '')
+      .split(/\r?\n/)
+      .filter((line) => /\?/.test(line) && !/(toplam|tutar|kargo|TL|lira)/i.test(line))
+      .join('\n')
+      .trim();
+    return [lines.join('\n'), question].filter(Boolean).join('\n\n');
   }
 
   private async buildOrderCreatedReply(params: {
@@ -1568,7 +1658,7 @@ export class AiBrainService {
     }
     lines.push(`Toplam: ${total.toLocaleString('tr-TR')} TL`);
     if (params.forceBirthday || !(await this.hasKnownBirthday(params.tenantId, params.phone))) {
-      const hitap = params.customerName ? `${params.customerName} Bey/Hanım, ` : '';
+      const hitap = `${customerSalutation(params.customerName)} `;
       lines.push('', `${hitap}doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.`);
     }
     return lines.join('\n');
@@ -1593,6 +1683,377 @@ export class AiBrainService {
     if (/ödeme|kart|iban|havale/i.test(lastAssistantMsg)) return 'payment';
     if (/telefon|numara|ulaşabilir/i.test(lastAssistantMsg)) return 'asking_phone';
     return 'ordering';
+  }
+
+  /**
+   * Metin kanallarinda vedalasmayi deterministik kapatir. Son asistan mesaji
+   * zaten vedalasmaysa bos cevap doner; boylece "Hakan Bey" gibi yarim
+   * hitap mesajlari tekrar gonderilmez.
+   */
+  private async maybeHandleTextClosing(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const folded = foldTr(lastMessage);
+    const hasQuestion = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(folded);
+    const hasBirthdayInfo = /(do[g\u011f]um|birthday)/i.test(folded);
+    const farewell = /(^|\s)(tesekkur|tesekkurler|sagol|sagolun|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak|kolay\s*gelsin)\b/i.test(folded);
+    if (!farewell || hasQuestion || hasBirthdayInfo) return null;
+
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const alreadyClosed = /(rica\s*ederim|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak)/i.test(foldTr(lastAssistant));
+    return {
+      reply: alreadyClosed ? '' : 'Rica ederim, size iyi g\u00fcnler dilerim.',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'CALLBACK',
+      sessionClosed: true,
+    };
+  }
+
+  /**
+   * Bekleyen IBAN siparisinde "birazdan gonderecegim / tamam" gibi mesajlara
+   * fiyat ozeti yerine dekont hatirlatmasi verir. Telefon akisina dokunmaz.
+   */
+  private async maybeHandlePendingIbanAck(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const sessionOrderId = await this.getSessionOrderId(sessionId);
+    if (!sessionOrderId) return null;
+    const order = await this.getOrderContext(sessionOrderId);
+    if (!order) return null;
+    if (String(order.payment_method || '').toLowerCase() !== 'iban') return null;
+
+    const paymentStatus = String(order.payment_status || '').toLowerCase();
+    if (!['awaiting_dekont', 'dekont_alindi', 'waiting'].includes(paymentStatus)) return null;
+
+    const folded = foldTr(lastMessage);
+    const pendingAck = /(birazdan|biraz\s*sonra|gonderince|gönderince|gonderecegim|göndereceğim|gondereyim|göndereyim|atacagim|atacağım|atarim|atarım|atayim|atayım|odeyince|ödeyince|yazarim|yazarım|bilgi\s*veririm|dekont|havale|eft|iban|gonderdim|gönderdim|tamam|tamamdir|tamamdır|olur|peki)/i.test(folded);
+    if (!pendingAck) return null;
+
+    const reply = paymentStatus === 'dekont_alindi'
+      ? 'Dekontunuz alındı; onay bekliyor. Onaylandığında siparişiniz hazırlanıp kargoya verilecek.'
+      : 'Dekontunuzu bekliyoruz. Hazır olduğunuzda gönderebilirsiniz; dekont onaylandığında siparişiniz hazırlanıp kargoya verilecek.';
+    return {
+      reply,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
+  /**
+   * Siparis sonrasi kargo/teslimat sorusunu dogum gunu veya fiyat ozeti
+   * akisina dusmeden cevaplar. Telefon akisina dokunmaz.
+   */
+  private extractBirthdayIso(text: string): string | null {
+    const direct = parseBirthday(text);
+    if (direct) return direct;
+    const match = text.match(
+      /(\d{1,2}[./\s]\d{1,2}[./\s]\d{4}|\d{1,2}\s+[a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+\s+\d{4})/i,
+    );
+    return match ? parseBirthday(match[0]) : null;
+  }
+
+  private async maybeHandleCargoQuestion(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    existingOrderId: string | undefined,
+    order: {
+      status?: unknown;
+      cargo_status?: unknown;
+      cargo_company?: unknown;
+      tracking_number?: unknown;
+      payment_status?: unknown;
+    } | null | undefined,
+    products: { product_name: string; quantity: number; unit?: string }[] | undefined,
+    settings: Record<string, unknown> | null | undefined,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const folded = foldTr(lastMessage);
+    const durationWords = /(sure|zaman|gun|saat)/.test(folded);
+    const feeQuestion = !durationWords &&
+      /(kargo|gonderi|teslimat)[^.!?\n]*(ucret|fiyat|bedel|ne\s*kadar|kac\s*para|dahil|ucretsiz|bedava)/.test(folded);
+    const timingQuestion =
+      /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|bugun.*(kargo|gonder|teslim)|yarin.*(kargo|gonder|teslim)|takip|kargom\s*nerede)/.test(folded);
+    if (!feeQuestion && !timingQuestion) return null;
+
+    const parts: string[] = [];
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    if (existingOrderId && /(do[g\u011f]um|birthday)/i.test(lastAssistant)) {
+      const iso = this.extractBirthdayIso(lastMessage);
+      if (iso) {
+        await this.persistBirthday(input.tenantId, input.phone, iso, sessionId);
+        parts.push('Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.');
+      }
+    }
+    if (feeQuestion) {
+      parts.push(await this.buildCargoFeeReply(input.tenantId, products || [], settings));
+    }
+    if (timingQuestion) {
+      parts.push(this.buildCargoTimingReply(
+        existingOrderId ? order : undefined,
+        settings,
+      ));
+    }
+
+    return {
+      reply: parts.filter(Boolean).join(' '),
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
+  private async buildCargoFeeReply(
+    tenantId: string,
+    products: { product_name: string; quantity: number; unit?: string }[],
+    settings: Record<string, unknown> | null | undefined,
+  ): Promise<string> {
+    let quote: OrderPricingQuote | null = null;
+    if (products.length) {
+      try {
+        const q = await this.pricing.quote(tenantId, products);
+        if (q.items.length) quote = q;
+      } catch { /* yoksay */ }
+    }
+
+    const tl = (value: unknown) => Number(value || 0).toLocaleString('tr-TR');
+    const freeRule = (() => {
+      if (settings?.cargo_free_enabled !== true) return '';
+      const type = String(settings.cargo_free_type || '');
+      if (type === 'weight' && Number(settings.cargo_free_weight) > 0) {
+        return `${tl(settings.cargo_free_weight)} kg ve üzeri siparişlerde kargo ücretsiz.`;
+      }
+      if (type === 'quantity' && Number(settings.cargo_free_quantity) > 0) {
+        return `${tl(settings.cargo_free_quantity)} adet ve üzeri siparişlerde kargo ücretsiz.`;
+      }
+      if (Number(settings.cargo_free_threshold) > 0) {
+        return `${tl(settings.cargo_free_threshold)} TL ve üzeri siparişlerde kargo ücretsiz.`;
+      }
+      return '';
+    })();
+
+    if (quote) {
+      if (quote.free_shipping) return 'Kargonuz ücretsiz.';
+      return `Kargo ücreti ${tl(quote.shipping)} TL.${freeRule ? ` ${freeRule}` : ''}`;
+    }
+    const defaultPrice = Number(settings?.cargo_default_price || 0);
+    if (defaultPrice > 0) {
+      return `Kargo ücreti ${tl(defaultPrice)} TL.${freeRule ? ` ${freeRule}` : ''}`;
+    }
+    return 'Kargo ücreti şu an sistemde tanımlı değil; sipariş sonrası bilgilendirilecek.';
+  }
+
+  private buildCargoTimingReply(
+    order: {
+      status?: unknown;
+      cargo_status?: unknown;
+      tracking_number?: unknown;
+      payment_status?: unknown;
+    } | null | undefined,
+    settings: Record<string, unknown> | null | undefined,
+  ): string {
+    if (!order) {
+      const times = [settings?.city_delivery_time, settings?.intercity_cargo_time]
+        .map((value) => String(value || '').trim())
+        .filter(Boolean);
+      return times.length
+        ? `Teslimat süresi: ${times.join(' / ')}. Siparişiniz onaylandığında özenle hazırlanacak; kargoya teslim edildiğinde takip bilgisini paylaşacağız.`
+        : 'Siparişinizi onayladıktan sonra özenle hazırlıyoruz. Bugün kargoya verilmesi için elimizden geleni yapıyoruz; kargoya teslim edildiğinde takip bilgisini sizinle paylaşacağız.';
+    }
+
+    const status = String(order.status || '').toLowerCase();
+    const paymentStatus = String(order.payment_status || '').toLowerCase();
+    const cargoStatus = String(order.cargo_status || '').toLowerCase();
+    const tracking = String(order.tracking_number || '').trim();
+    if (tracking || /(shipped|delivered|teslim|kargoda)/.test(cargoStatus)) {
+      return tracking
+        ? `Siparişiniz kargoya verilmiş görünüyor. Takip numarası: ${tracking}.`
+        : 'Siparişiniz kargoya verilmiş görünüyor. Takip bilgisi için esnafımızla iletişime geçebilirsiniz.';
+    }
+    if (/(awaiting_dekont|dekont)/.test(paymentStatus) || /(awaiting_dekont|dekont)/.test(status)) {
+      return 'Siparişiniz için dekont onayı bekliyoruz. Onaylandığında özenle hazırlayıp kargoya vereceğiz; kargoya teslim edildiğinde takip bilgisini paylaşacağız.';
+    }
+    return 'Siparişiniz özenle hazırlanıyor. Bugün kargoya verilmesi için elimizden geleni yapıyoruz; kargoya teslim edildiğinde takip bilgisini sizinle paylaşacağız.';
+  }
+
+  /**
+   * Kapida odeme ek ucreti sorusunu metin kanallarinda deterministik cevaplar.
+   * Telefon akisina dokunmaz.
+   */
+  private async maybeHandlePaymentFeeQuestion(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const text = foldTr(lastMessage);
+    if (!/(ek\s*ucret|ekstra\s*ucret|komisyon|hizmet\s*bedeli|kapida.*ucret|kapida.*komisyon)/i.test(text)) {
+      return null;
+    }
+    const reply = [
+      'Kap\u0131da \u00f6deme i\u00e7in ek \u00fccret alm\u0131yoruz.',
+      'Kap\u0131da nakit veya kredi kart\u0131 ile \u00f6deyebilirsiniz.',
+      'Kargo \u00fccreti, \u00fcr\u00fcn bedelinden ayr\u0131 olarak sipari\u015f \u00f6zetinde g\u00f6sterilir.',
+    ].join(' ');
+    return {
+      reply,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
+  /**
+   * Musteri onceki yanitta dogum gunu sorusuna "bugun" gibi goreli tarih
+   * veya tarih verdiginde kaydeder; indirim sorusunu tekrar sormadan cevaplar.
+   * Telefon akisina dokunmaz (orada set_birthday araci kullanilir).
+   */
+  private async maybeHandleBirthdayFollowUp(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const assistantFolded = foldTr(lastAssistant);
+    const folded = foldTr(lastMessage);
+
+    const findBirthday = (text: string): string | null => {
+      const direct = parseBirthday(text);
+      if (direct) return direct;
+      const match = text.match(
+        /(\d{1,2}[./\s]\d{1,2}[./\s]\d{4}|\d{1,2}\s+[a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+\s+\d{4})/i,
+      );
+      return match ? parseBirthday(match[0]) : null;
+    };
+    const findBirthdayIntent = (text: string) => {
+      const intent = parseBirthdayIntent(text);
+      if (intent) return intent;
+      const iso = findBirthday(text);
+      return iso ? { iso, relative: false } : null;
+    };
+
+    const birthdayThanks = /(kutlu olsun|kaydettim)/i.test(assistantFolded);
+    const askedBirthday = !birthdayThanks &&
+      /(do[g\u011f]um|birthday)/i.test(lastAssistant) &&
+      /(g[u\u00fc]n|tarih|indirim|s[u\u00fc]rpriz)/i.test(lastAssistant);
+    const dateConfirmation = !!findBirthday(lastAssistant) &&
+      /(dogru|teyit)/i.test(assistantFolded) &&
+      !/(sipari[s\u015f]|onayl[i\u0131]yor musunuz)/i.test(assistantFolded);
+    const negative = /(hayir|degil|yanlis|onaylam|istemiyorum)/i.test(folded);
+    const affirmative = !negative && /(evet|tamam|dogru|onay|kabul|olur|peki)/i.test(folded);
+    const discountAsked = /(indirim|s[u\u00fc]rpriz|hediye)/i.test(folded);
+
+    const discountReply: BrainOutput = {
+      reply: 'Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Do\u011fum g\u00fcn\u00fcn\u00fcz kutlu olsun; bir sonraki sipari\u015finizde bu indirimden yararlanabilirsiniz.',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+    const savedReply = 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.';
+    const congratulationReply = (name?: string) =>
+      `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.\n${savedReply}`;
+
+    if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks)) {
+      return discountReply;
+    }
+
+    // "2 Aralık 1962, doğru mudur?" sorusuna "Evet" cevabı: tarihi asistan
+    // mesajından al ve kaydet; sipariş numarasını tekrar yazma.
+    if (dateConfirmation && affirmative) {
+      const iso = findBirthday(lastAssistant);
+      if (iso) {
+        await this.persistBirthday(input.tenantId, input.phone, iso, sessionId);
+        return {
+          ...discountReply,
+          reply: savedReply,
+        };
+      }
+    }
+
+    // Doğum günü teşekküründen sonraki "Tamam/teşekkürler" mesajına sipariş
+    // numarası ekleme.
+    if (birthdayThanks && affirmative) {
+      return {
+        ...discountReply,
+        reply: 'Rica ederim, size iyi g\u00fcnler dilerim.',
+      };
+    }
+
+    if (birthdayThanks && /(tesekkur|iyi g[u\u00fc]nler|gorusuruz|hosca kal)/i.test(folded)) {
+      return {
+        ...discountReply,
+        reply: 'Rica ederim, size iyi g\u00fcnler dilerim.',
+      };
+    }
+
+    if (!askedBirthday) return null;
+    const birthdayIntent = findBirthdayIntent(lastMessage);
+    if (birthdayIntent) {
+      const explicitBirthday = /(do[g\u011f]um|birthday|ya[s\u015f])/i.test(folded);
+      const relativeOnly = /^(bugun|yarin|\d{1,2}\s*gun\s*sonra|haftaya|onumuzdeki\s+hafta|gelecek\s+hafta)[.!]?$/i.test(folded.trim());
+      if (birthdayIntent.relative && !explicitBirthday && !relativeOnly) return null;
+      await this.persistBirthday(input.tenantId, input.phone, birthdayIntent.iso, sessionId);
+      const name = birthdayIntent.relative
+        ? await this.getCustomerName(input.tenantId, input.phone)
+        : undefined;
+      return {
+        ...discountReply,
+        reply: birthdayIntent.relative ? congratulationReply(name) : savedReply,
+      };
+    }
+
+    if (affirmative) {
+      return {
+        ...discountReply,
+        reply: 'Do\u011fum g\u00fcn\u00fcn\u00fcz kutlu olsun! Do\u011fum tarihinizi g\u00fcn-ay-y\u0131l olarak payla\u015fabilir misiniz?',
+      };
+    }
+    return null;
   }
 
   private async maybeHandleCancellation(
@@ -1662,9 +2123,27 @@ export class AiBrainService {
         customer_name: (data as Record<string, unknown> | null)?.customer_name as string | undefined,
       };
     } else {
-      // Yeni oturum (dekont sonradan geldi): telefonla en son bekleyen (son 7 gün).
-      order = await this.orderEngine.findAwaitingDekontOrder(input.tenantId, input.phone);
-      if (!order) return null;
+      // Yeni oturumda aynı numarada birden fazla bekleyen IBAN siparişi varsa
+      // otomatik en son siparişi seçme; hangi sipariş olduğunu sor.
+      const pending = await this.orderEngine.findAwaitingDekontOrders(input.tenantId, input.phone);
+      if (!pending.length) return null;
+      if (pending.length > 1) {
+        const numbers = pending
+          .map((item) => item.order_number)
+          .filter(Boolean)
+          .join(', ');
+        return {
+          reply: `Aynı telefon numarasına ait birden fazla ödeme bekleyen sipariş var${numbers ? `: ${numbers}` : ''}. Hangi sipariş için dekont gönderdiğinizi sipariş numarasıyla yazar mısınız?`,
+          confidence: 100,
+          orderCreated: false,
+          sessionId,
+          needsHuman: false,
+          maintenanceMode: false,
+          afterHours: false,
+          intent: 'PRODUCT_INFO',
+        };
+      }
+      order = pending[0];
       const handled = await this.orderEngine.markDekontReceived(order.id, 'auto');
       if (!handled) return null;
     }
@@ -1679,7 +2158,7 @@ export class AiBrainService {
       orderNumber ? `Sipariş numaranız: ${orderNumber}.` : '',
       knownBirthday
         ? ''
-        : `${name ? name + ', ' : ''}bu arada efendim, doğum gününüzde sizi mutlu edecek küçük bir sürprizimiz var; doğum tarihinizi bizimle paylaşırsanız size özel indirimlerimizden faydalanabilirsiniz.`,
+        : `${customerSalutation(name)} bu arada doğum gününüzde sizi mutlu edecek küçük bir sürprizimiz var; doğum tarihinizi bizimle paylaşırsanız size özel indirimlerimizden faydalanabilirsiniz.`,
     ]
       .filter(Boolean)
       .join(' ');
