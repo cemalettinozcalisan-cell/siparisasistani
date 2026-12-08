@@ -11,7 +11,7 @@ import { generateSessionLabel, instagramSessionWindowStart, isResetCommand } fro
 @Injectable()
 export class InstagramService {
   private readonly logger = new Logger(InstagramService.name);
-  private processingQueue: Promise<unknown> = Promise.resolve();
+  private readonly processingQueues = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -69,10 +69,14 @@ export class InstagramService {
   }
 
   async handleWebhook(tenantId: string, body: Record<string, unknown>) {
-    const run = this.processingQueue
-      .catch(() => undefined)
-      .then(() => this.handleWebhookInternal(tenantId, body));
-    this.processingQueue = run.catch(() => undefined);
+    const entries = (body.entry as Record<string, unknown>[]) || [];
+    const firstSender = String(
+      ((entries[0]?.messaging as Record<string, unknown>[] | undefined)?.[0]?.sender as Record<string, unknown> | undefined)?.id || '',
+    );
+    const key = firstSender || 'instagram';
+    const previous = this.processingQueues.get(key) || Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => this.handleWebhookInternal(tenantId, body));
+    this.processingQueues.set(key, run.catch(() => undefined));
     return run;
   }
 
