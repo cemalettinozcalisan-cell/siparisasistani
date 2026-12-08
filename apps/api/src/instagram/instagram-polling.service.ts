@@ -19,7 +19,7 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     if (String(process.env.INSTAGRAM_POLLING_ENABLED || 'false').toLowerCase() !== 'true') return;
-    this.timer = setInterval(() => void this.poll(), 15_000);
+    this.timer = setInterval(() => void this.poll(), 10_000);
     setTimeout(() => void this.poll(), 3_000);
   }
 

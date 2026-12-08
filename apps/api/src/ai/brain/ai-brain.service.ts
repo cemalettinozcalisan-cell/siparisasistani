@@ -1851,10 +1851,13 @@ export class AiBrainService {
       parts.push(await this.buildCargoFeeReply(input.tenantId, products || [], settings));
     }
     if (timingQuestion) {
-      parts.push(this.buildCargoTimingReply(
-        existingOrderId ? order : undefined,
-        settings,
-      ));
+      const todayCargoQuestion =
+        /(bugun)[^.!?\n]*(kargo|gonder|teslim|kargoya|cikar)|(kargo|gonder|teslim|kargoya)[^.!?\n]*(bugun)/.test(folded);
+      parts.push(
+        todayCargoQuestion
+          ? this.buildTodayCargoReply(settings)
+          : this.buildCargoTimingReply(existingOrderId ? order : undefined, settings),
+      );
     }
 
     return {
@@ -1908,6 +1911,23 @@ export class AiBrainService {
       return `Kargo ücreti ${tl(defaultPrice)} TL.${freeRule ? ` ${freeRule}` : ''}`;
     }
     return 'Kargo ücreti şu an sistemde tanımlı değil; sipariş sonrası bilgilendirilecek.';
+  }
+
+  private buildTodayCargoReply(settings: Record<string, unknown> | null | undefined): string {
+    const city = String(settings?.city_delivery_time || '').trim();
+    const intercity = String(settings?.intercity_cargo_time || '').trim();
+    const parts = ['Sipari\u015finiz onayland\u0131\u011f\u0131nda bug\u00fcn kargoya vermeyi hedefliyoruz.'];
+    if (city || intercity) {
+      if (city && intercity) {
+        parts.push(`Teslimat s\u00fcremiz \u015fehir i\u00e7i ortalama ${city}, \u015fehir d\u0131\u015f\u0131 ise ${intercity}.`);
+      } else if (city) {
+        parts.push(`Teslimat s\u00fcremiz \u015fehir i\u00e7i ortalama ${city}.`);
+      } else {
+        parts.push(`Teslimat s\u00fcremiz \u015fehir d\u0131\u015f\u0131 ortalama ${intercity}.`);
+      }
+    }
+    parts.push('Kargonuz yola \u00e7\u0131kt\u0131\u011f\u0131nda takip bilgilerini sizinle payla\u015faca\u011f\u0131z.');
+    return parts.join(' ');
   }
 
   private buildCargoTimingReply(
@@ -1999,6 +2019,21 @@ export class AiBrainService {
       'Kap\u0131da nakit veya kredi kart\u0131 ile \u00f6deyebilirsiniz.',
       'Kargo \u00fccreti, \u00fcr\u00fcn bedelinden ayr\u0131 olarak sipari\u015f \u00f6zetinde g\u00f6sterilir.',
     ].join(' ');
+    const state = await this.getSessionState(sessionId);
+    const settings = await this.getSettings(input.tenantId);
+    const paymentResolution = resolveTextPayment({
+      raw: lastMessage,
+      lastMessage,
+      group: state.paymentGroup,
+      settings: (settings || {}) as TextPaymentSettings,
+    });
+    if (paymentResolution.status === 'ready' && paymentResolution.method) {
+      await this.patchSessionState(sessionId, {
+        payment: paymentResolution.method,
+        paymentRaw: '',
+        paymentGroup: paymentResolution.group,
+      });
+    }
     return {
       reply,
       confidence: 100,

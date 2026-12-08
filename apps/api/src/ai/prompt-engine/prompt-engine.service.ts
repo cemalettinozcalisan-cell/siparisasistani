@@ -106,11 +106,15 @@ export class PromptEngineService {
     // Kargo bilgisi (P70) + ücretsiz kargo davranışı (P94)
     let cargoInfo = 'Kargo ücreti/teslimat bilgisi sistemde TANIMLI DEĞİL.';
     let freeShipText = '';
+    let todayCargoCity = '';
+    let todayCargoIntercity = '';
     try {
       const { data } = await this.supabase.db.from('tenant_settings')
         .select('cargo_default_price, default_cargo_company, yurtici_enabled, yurtici_price, mng_enabled, mng_price, aras_enabled, aras_price, free_shipping_min, cargo_free_enabled, cargo_free_type, cargo_free_threshold, cargo_free_weight, cargo_free_quantity, city_delivery_time, intercity_cargo_time')
         .eq('tenant_id', ctx.tenantId).maybeSingle();
       const c = (data || {}) as any;
+      todayCargoCity = String(c.city_delivery_time || '').trim();
+      todayCargoIntercity = String(c.intercity_cargo_time || '').trim();
       const tl = (n: any) => Number(n || 0).toLocaleString('tr-TR');
       const parts: string[] = [];
       if (Number(c.cargo_default_price) > 0) parts.push(`Varsayılan kargo ücreti: ${tl(c.cargo_default_price)} TL`);
@@ -128,6 +132,11 @@ export class PromptEngineService {
       if (c.intercity_cargo_time) parts.push(`Şehirler arası: ${c.intercity_cargo_time}`);
       if (parts.length) cargoInfo = parts.join('. ') + '.';
     } catch { /* yoksay */ }
+
+    const todayDeliveryText = todayCargoCity || todayCargoIntercity
+      ? ` Teslimat s\u00fcremiz${todayCargoCity ? ` \u015fehir i\u00e7i ortalama ${todayCargoCity}` : ''}${todayCargoCity && todayCargoIntercity ? ',' : ''}${todayCargoIntercity ? ` \u015fehir d\u0131\u015f\u0131 ise ${todayCargoIntercity}` : ''}.`
+      : '';
+    const todayCargoRule = `Musteri "bugun kargolar misiniz" veya "bugun kargoya verilir mi" derse: "Sipari\u015finiz onayland\u0131\u011f\u0131nda bug\u00fcn kargoya vermeyi hedefliyoruz.${todayDeliveryText} Kargonuz yola \u00e7\u0131kt\u0131\u011f\u0131nda takip bilgilerini sizinle payla\u015faca\u011f\u0131z."`;
 
     const freeShipRule = freeShipText
       ? [
@@ -278,6 +287,7 @@ export class PromptEngineService {
       '',
       '[KARGO]',
       cargoInfo,
+      todayCargoRule,
       'KAPIDA ODEME EK UCRETI: Kapida odemede ek ucret/komisyon ALINMAZ. Musteri ek ucret sorarsa "Kapida odemede ek ucret almiyoruz; nakit veya kredi karti kullanabilirsiniz" de.',
       'TOPLAM/KARGO: add_item veya confirm_order sonucundaki quote.total kargo DAHIL toplamdir; kargo tutarini TEKRAR EKLEME. quote.subtotal urun bedeli, quote.shipping kargodur. Sadece quote.total tutarini soyle.',
       'DOGUM GUNU/INDIRIM: Musteri dogum gunu sorusuna "bugun" derse bugunun tarihini set_birthday ile kaydet; kaydettikten sonra dogum gunu sorusunu TEKRAR SORMA. Indirim sorulursa dogum gunu indirimi oldugunu soyle.',
