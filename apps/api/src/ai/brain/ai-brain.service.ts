@@ -659,7 +659,7 @@ export class AiBrainService {
     if (parsed.customer?.birthday) {
       await this.persistBirthday(
         input.tenantId,
-        parsed.customer?.phone || input.phone,
+        parsed.customer?.phone || input.phone || sessionState.phone || '',
         parsed.customer.birthday,
         sessionId,
       );
@@ -1487,19 +1487,22 @@ export class AiBrainService {
     phone: string,
     birthday?: string,
     sessionId?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const iso = parseBirthday(birthday);
     const digits = String(phone || '').replace(/\D/g, '');
-    if (!iso || !digits) return;
+    if (!iso || !digits) return false;
     try {
-      await this.supabase.db
+      const { data, error } = await this.supabase.db
         .from('customers')
         .update({ birth_date: iso })
         .eq('tenant_id', tenantId)
-        .eq('phone', digits);
-      if (sessionId) await this.patchSessionState(sessionId, { birthdaySaved: true });
+        .in('phone', this.phoneVariants(digits))
+        .select('id');
+      const saved = !error && !!data?.length;
+      if (saved && sessionId) await this.patchSessionState(sessionId, { birthdaySaved: true });
+      return saved;
     } catch {
-      /* yoksay */
+      return false;
     }
   }
 
@@ -1835,8 +1838,13 @@ export class AiBrainService {
     if (existingOrderId && /(do[g\u011f]um|birthday)/i.test(lastAssistant)) {
       const iso = this.extractBirthdayIso(lastMessage);
       if (iso) {
-        await this.persistBirthday(input.tenantId, input.phone, iso, sessionId);
-        parts.push('Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.');
+        const birthdayPhone = (await this.getSessionState(sessionId)).phone || input.phone;
+        const saved = await this.persistBirthday(input.tenantId, birthdayPhone, iso, sessionId);
+        parts.push(
+          saved
+            ? 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.'
+            : 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.',
+        );
       }
     }
     if (feeQuestion) {
@@ -2021,6 +2029,7 @@ export class AiBrainService {
       .find((m) => m.role === 'assistant')?.content || '';
     const assistantFolded = foldTr(lastAssistant);
     const folded = foldTr(lastMessage);
+    const birthdayPhone = (await this.getSessionState(sessionId)).phone || input.phone;
 
     const findBirthday = (text: string): string | null => {
       const direct = parseBirthday(text);
@@ -2060,6 +2069,7 @@ export class AiBrainService {
       intent: 'PRODUCT_INFO',
     };
     const savedReply = 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.';
+    const notSavedReply = 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.';
     const congratulationReply = (name?: string) =>
       `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.\n${savedReply}`;
 
@@ -2072,10 +2082,10 @@ export class AiBrainService {
     if (dateConfirmation && affirmative) {
       const iso = findBirthday(lastAssistant);
       if (iso) {
-        await this.persistBirthday(input.tenantId, input.phone, iso, sessionId);
+        const saved = await this.persistBirthday(input.tenantId, birthdayPhone, iso, sessionId);
         return {
           ...discountReply,
-          reply: savedReply,
+          reply: saved ? savedReply : notSavedReply,
         };
       }
     }
@@ -2102,13 +2112,17 @@ export class AiBrainService {
       const explicitBirthday = /(do[g\u011f]um|birthday|ya[s\u015f])/i.test(folded);
       const relativeOnly = /^(bugun|yarin|\d{1,2}\s*gun\s*sonra|haftaya|onumuzdeki\s+hafta|gelecek\s+hafta)[.!]?$/i.test(folded.trim());
       if (birthdayIntent.relative && !explicitBirthday && !relativeOnly) return null;
-      await this.persistBirthday(input.tenantId, input.phone, birthdayIntent.iso, sessionId);
+      const saved = await this.persistBirthday(input.tenantId, birthdayPhone, birthdayIntent.iso, sessionId);
       const name = birthdayIntent.relative
-        ? await this.getCustomerName(input.tenantId, input.phone)
+        ? await this.getCustomerName(input.tenantId, birthdayPhone)
         : undefined;
       return {
         ...discountReply,
-        reply: birthdayIntent.relative ? congratulationReply(name) : savedReply,
+        reply: saved
+          ? birthdayIntent.relative
+            ? congratulationReply(name)
+            : savedReply
+          : notSavedReply,
       };
     }
 

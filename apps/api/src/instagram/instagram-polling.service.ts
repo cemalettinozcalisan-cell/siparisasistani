@@ -8,7 +8,7 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private running = false;
   private nextPollAt = 0;
-  private watermark = Math.floor(Date.now() / 1000) - 120;
+  private watermark = Math.floor(Date.now() / 1000) - 600;
   private readonly seen = new Set<string>();
   private readonly conversationUpdatedAt = new Map<string, string>();
 
@@ -19,7 +19,7 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     if (String(process.env.INSTAGRAM_POLLING_ENABLED || 'false').toLowerCase() !== 'true') return;
-    this.timer = setInterval(() => void this.poll(), 60_000);
+    this.timer = setInterval(() => void this.poll(), 15_000);
     setTimeout(() => void this.poll(), 3_000);
   }
 
@@ -35,6 +35,14 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
       const tenantId = String(process.env.DEFAULT_TENANT_ID || '').trim();
       if (!tenantId) return;
 
+      const { data: recentWebhook } = await this.supabase.db
+        .from('webhook_events')
+        .select('id')
+        .eq('provider', 'instagram')
+        .gte('created_at', new Date(Date.now() - 60_000).toISOString())
+        .limit(1);
+      if (recentWebhook?.length) return;
+
       const { data: igKey } = await this.supabase.db
         .from('api_keys')
         .select('api_key, api_secret, extra_config')
@@ -48,17 +56,17 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
       if (!igId || !pageId || !token) return;
 
       const headers = { Authorization: `Bearer ${token}` };
-      const conversations = await this.getJson(
-        `https://graph.facebook.com/v23.0/${encodeURIComponent(pageId)}/conversations?fields=id,participants,updated_time&limit=25`,
-        headers,
-      );
       const storedConversationId = String(extra.page_conversation_id || '').trim();
-      const listed = (conversations?.data || []) as Record<string, unknown>[];
-      const candidates = listed.length
-        ? listed
-        : storedConversationId
-          ? [{ id: storedConversationId, updated_time: '' }]
-          : [];
+      let candidates: Record<string, unknown>[] = [];
+      if (storedConversationId) {
+        candidates = [{ id: storedConversationId, updated_time: '' }];
+      } else {
+        const conversations = await this.getJson(
+          `https://graph.facebook.com/v23.0/${encodeURIComponent(pageId)}/conversations?fields=id,participants,updated_time&limit=25`,
+          headers,
+        );
+        candidates = (conversations?.data || []) as Record<string, unknown>[];
+      }
       for (const conversation of candidates) {
         if (!conversation || typeof conversation !== 'object') continue;
         const conversationId = String(conversation.id || '');
@@ -115,13 +123,15 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
     const response = await fetch(url, { headers });
     if (response.status === 403 || response.status === 429) {
       const retryAfter = Number(response.headers.get('retry-after') || 0);
-      const backoffMs = retryAfter > 0 ? retryAfter * 1000 : 120_000;
+      const backoffMs = retryAfter > 0 ? retryAfter * 1000 : 300_000;
       this.nextPollAt = Date.now() + backoffMs;
       this.logger.warn(`Instagram polling rate limited (${response.status}); backoff ${Math.round(backoffMs / 1000)}s`);
       return null;
     }
     if (!response.ok) {
-      this.logger.warn(`Instagram polling request failed: HTTP ${response.status}`);
+      const backoffMs = response.status >= 500 ? 60_000 : 30_000;
+      this.nextPollAt = Date.now() + backoffMs;
+      this.logger.warn(`Instagram polling request failed: HTTP ${response.status}; backoff ${Math.round(backoffMs / 1000)}s`);
       return null;
     }
     return (await response.json().catch(() => null)) as Record<string, unknown> | null;

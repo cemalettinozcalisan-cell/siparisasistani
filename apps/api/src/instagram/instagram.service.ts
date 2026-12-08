@@ -6,7 +6,7 @@ import { WebhookDedupService } from '../webhook/webhook-dedup.service';
 import { ChannelHealthService } from '../channel-health/channel-health.service';
 import { OutboundService } from '../messages/outbound.service';
 import { OutboundSendResult } from '../messages/outbound-channel.interface';
-import { generateSessionLabel, isResetCommand, sessionWindowStart } from '../common/chat-session';
+import { generateSessionLabel, instagramSessionWindowStart, isResetCommand } from '../common/chat-session';
 
 @Injectable()
 export class InstagramService {
@@ -127,6 +127,20 @@ export class InstagramService {
         // Find or create conversation
         const conv = await this.findOrCreateConversation(tenantId, igUserId, username);
 
+        const { data: recentDuplicate } = await this.supabase.db
+          .from('instagram_messages')
+          .select('id')
+          .eq('tenant_id', tenantId)
+          .eq('conversation_id', conv.id)
+          .eq('direction', 'incoming')
+          .eq('body', inboundBody)
+          .gte('created_at', new Date(Date.now() - 45_000).toISOString())
+          .limit(1);
+        if (recentDuplicate?.length) {
+          this.logger.log(`Instagram duplicate content ignored (${igUserId})`);
+          continue;
+        }
+
         // Save incoming message
         await this.saveMessage(conv.id, tenantId, 'incoming', inboundBody);
 
@@ -141,7 +155,7 @@ export class InstagramService {
               .eq('phone', igUserId)
               .eq('channel', 'instagram')
               .or('status.eq.active,and(status.eq.completed,order_id.not.is.null)')
-              .gte(windowColumn, sessionWindowStart())
+              .gte(windowColumn, instagramSessionWindowStart())
               .order('created_at', { ascending: false })
               .limit(1);
 

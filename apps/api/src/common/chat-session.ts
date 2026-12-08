@@ -24,6 +24,15 @@ export function sessionWindowStart(): string {
   return new Date(Date.now() - sessionWindowMinutes() * 60 * 1000).toISOString();
 }
 
+export function instagramSessionWindowMinutes(): number {
+  const raw = Number(process.env.INSTAGRAM_SESSION_WINDOW_MINUTES || '10080');
+  return Number.isFinite(raw) && raw > 0 ? raw : 10080;
+}
+
+export function instagramSessionWindowStart(): string {
+  return new Date(Date.now() - instagramSessionWindowMinutes() * 60 * 1000).toISOString();
+}
+
 /**
  * TEST AMAÇLI: "yeni oturum / yeni sipariş" komutunda müşteri hafızasını atla
  * (isim/adres/telefon baştan sorulsun). Canlıda kapalı olmalı.
