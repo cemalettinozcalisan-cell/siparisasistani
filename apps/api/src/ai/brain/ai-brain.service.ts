@@ -16,7 +16,7 @@ import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './wh
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
 import { customerSalutation } from '../../common/customer-salutation';
-import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts } from '../../common/address';
+import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromMessage, type AddressMissingPart } from '../../common/address';
 
 export interface BrainInput {
   tenantId: string;
@@ -63,7 +63,9 @@ interface BrainSessionState {
   businessConfirmed?: boolean;
   companyName?: string;
   customerName?: string;
+  phone?: string;
   address?: string;
+  addressUnknownParts?: AddressMissingPart[];
   city?: string;
   district?: string;
   payment?: string;
@@ -221,6 +223,7 @@ export class AiBrainService {
       sessionState.paymentRaw = undefined;
       sessionState.paymentGroup = undefined;
       sessionState.address = undefined;
+      sessionState.addressUnknownParts = [];
       sessionState.city = undefined;
       sessionState.district = undefined;
       await this.patchSessionState(sessionId, {
@@ -231,6 +234,7 @@ export class AiBrainService {
         paymentRaw: '',
         paymentGroup: undefined,
         address: '',
+        addressUnknownParts: [],
         city: '',
         district: '',
       });
@@ -307,6 +311,9 @@ export class AiBrainService {
 
     const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
     if (pendingIbanReply) return pendingIbanReply;
+
+    const discountReply = await this.maybeHandleInstagramDiscountQuestion(input, lastMessage, sessionId);
+    if (discountReply) return discountReply;
 
     const cargoReply = await this.maybeHandleCargoQuestion(
       input,
@@ -412,6 +419,7 @@ export class AiBrainService {
 
     // Step 7: Parse
     const parsed = this.parser.parseAiResponse(response.content);
+    parsed.channel = input.channel;
     const orderAction = String(parsed.orderAction || '').toLowerCase();
     const infoRequest = this.isInfoRequest(parsed, lastMessage);
     // Model, sipariş sonrası "kolay gelsin" gibi mesajlarda da new dönebiliyor.
@@ -486,7 +494,7 @@ export class AiBrainService {
         unit: p.unit,
       }));
     const effectiveName = String(rawCustomer.name || sessionState.customerName || '').trim();
-    const effectivePhone = String(rawCustomer.phone || input.phone || '').trim();
+    const effectivePhone = String(rawCustomer.phone || input.phone || sessionState.phone || '').trim();
     const effectiveCustomer = {
       ...(parsed.customer || {}),
       name: effectiveName || undefined,
@@ -538,12 +546,19 @@ export class AiBrainService {
     if (unknownAddressNote) {
       parsed.notes = [String(parsed.notes || '').trim(), unknownAddressNote].filter(Boolean).join(' ');
     }
+    const knownUnknownParts = input.channel === 'instagram'
+      ? Array.from(
+          new Set([...(sessionState.addressUnknownParts || []), ...unknownAddressPartsFromMessage(lastMessage)]),
+        )
+      : [];
 
-    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState) {
+    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || (input.channel === 'instagram' && effectivePhone)) {
       await this.patchSessionState(sessionId, {
         ...(businessConfirmed ? { businessConfirmed: true } : {}),
         ...(companyName ? { companyName } : {}),
         ...(effectiveName ? { customerName: effectiveName } : {}),
+        ...(input.channel === 'instagram' && effectivePhone ? { phone: effectivePhone } : {}),
+        ...(knownUnknownParts.length ? { addressUnknownParts: knownUnknownParts } : {}),
         ...(address ? { address } : {}),
         ...(city ? { city } : {}),
         ...(district ? { district } : {}),
@@ -559,6 +574,7 @@ export class AiBrainService {
       allowUnknown: true,
       businessHint: String(parsed.notes || ''),
       businessConfirmed,
+      knownUnknownParts,
       optionalBuildingDetails: input.channel === 'whatsapp',
     });
     const addressComplete = !!address && missingAddress.length === 0;
@@ -584,11 +600,24 @@ export class AiBrainService {
       parsed.confirmed = false;
       const gap = address ? addressMissingPrompt(missingAddress) : '';
       const addressPrompt = input.channel === 'whatsapp'
-        ? 'Teslimat için mahalle, sokak/cadde, ilçe ve il bilgilerini yazabilir misiniz? Apartman/işyeri, kapı no, kat/daire varsa ekleyebilirsiniz.'
-        : 'Teslimat adresinizi alabilir miyim? Mahalle, sokak, apartman/işyeri, kapı no, ilçe ve il bilgilerini birlikte yazabilirsiniz.';
+        ? 'Teslimat i\u00e7in mahalle, sokak/cadde, il\u00e7e ve il bilgilerini yazabilir misiniz? Apartman/i\u015fyeri, kap\u0131 no, kat/daire varsa ekleyebilirsiniz.'
+        : 'Teslimat adresinizi alabilir miyim? Mahalle, sokak, apartman/i\u015fyeri, kap\u0131 no, il\u00e7e ve il bilgilerini birlikte yazabilirsiniz.';
       parsed.reply = address
-        ? `Ürünleriniz not alındı. Siparişi oluşturmadan önce adresi tamamlayalım. ${gap}`
+        ? `\u00dcr\u00fcnleriniz not al\u0131nd\u0131. Sipari\u015fi olu\u015fturmadan \u00f6nce adresi tamamlayal\u0131m. ${gap}`
         : addressPrompt;
+    }
+
+    const instagramPhoneMissing =
+      input.channel === 'instagram' &&
+      orderFlow &&
+      !closingMessage &&
+      !infoRequest &&
+      !addressBlocked &&
+      !!effectiveName &&
+      !effectivePhone;
+    if (instagramPhoneMissing) {
+      parsed.confirmed = false;
+      parsed.reply = 'Teslimat i\u00e7in telefon numaran\u0131z\u0131 alabilir miyim?';
     }
 
     // Kargo/toplamı yalnızca özet/onay/sipariş sonucu veya açık fiyat sorusunda göster.
@@ -767,7 +796,7 @@ export class AiBrainService {
       if (parsed.confirmed && normalizedPayment && validation.valid && !addressBlocked && !infoRequest) {
         try {
           const orderInput = this.parser.toOrderInput(parsed, input.channel);
-          orderInput.customer.phone = orderInput.customer.phone || input.phone;
+          orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
           const updatable = this.isOrderUpdatable({ status: orderStatus, cargoStatus });
           if (!updatable) {
             return {
@@ -994,7 +1023,7 @@ export class AiBrainService {
     if (validation.valid && parsed.confirmed && !addressBlocked && !paymentBlocked && !infoRequest && !!normalizedPayment) {
       try {
         const orderInput = this.parser.toOrderInput(parsed, input.channel);
-        orderInput.customer.phone = orderInput.customer.phone || input.phone;
+        orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
         const order = await this.orderEngine.process(orderInput, input.tenantId);
 
         await this.endSession(sessionId, 'completed');
@@ -1224,7 +1253,7 @@ export class AiBrainService {
       .update({ order_id: orderId })
       .eq('id', sessionId);
     await this.patchSessionState(sessionId, { orderTargetId: orderId, pendingUpdate: false });
-    // Sipari� olu�tu/g�ncellendi: bu oturumun eski takip hat�rlatmalar�n� temizle.
+    // Siparis olustu/guncellendi: bu oturumun eski takip hatirlatmalarini temizle.
     await this.supabase.db.from('follow_up_reminders').delete().eq('session_id', sessionId);
   }
 
@@ -1904,6 +1933,42 @@ export class AiBrainService {
       return 'Siparişiniz için dekont onayı bekliyoruz. Onaylandığında özenle hazırlayıp kargoya vereceğiz; kargoya teslim edildiğinde takip bilgisini paylaşacağız.';
     }
     return 'Siparişiniz özenle hazırlanıyor. Bugün kargoya verilmesi için elimizden geleni yapıyoruz; kargoya teslim edildiğinde takip bilgisini sizinle paylaşacağız.';
+  }
+
+  private async maybeHandleInstagramDiscountQuestion(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel !== 'instagram') return null;
+    const text = foldTr(lastMessage);
+    if (!/(indirim|iskonto|kampanya|toptan|promosyon)/i.test(text)) return null;
+
+    const state = await this.getSessionState(sessionId);
+    const products = state.products || [];
+    const parts = ['\u015eu an \u00fcr\u00fcnlerde tan\u0131ml\u0131 bir indirim/kampanya yok.'];
+    if (products.length) {
+      const quote = await this.pricing.quote(input.tenantId, products);
+      if (quote.items.length && quote.subtotal > 0) {
+        parts.push(
+          ...quote.items.map(
+            (item) =>
+              `${item.quantity} ${item.unit} ${item.product_name}: ${item.total.toLocaleString('tr-TR')} TL`,
+          ),
+        );
+        parts.push(`Toplam: ${quote.total.toLocaleString('tr-TR')} TL`);
+      }
+    }
+
+    return {
+      reply: parts.join(' '),
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+    };
   }
 
   /**

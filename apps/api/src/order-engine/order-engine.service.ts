@@ -106,11 +106,15 @@ export class OrderEngineService {
     const sourceMap: Record<string, string> = {
       phone: 'PHONE',
       whatsapp: 'WHATSAPP',
+      instagram: 'INSTAGRAM',
       sms: 'SMS',
       manual: 'PANEL',
       web: 'WEBSITE',
     };
     const source = input.source || sourceMap[input.channel] || 'PANEL';
+    const customerPhone = input.channel === 'instagram'
+      ? normalizeTrPhone(input.customer.phone || '')
+      : input.customer.phone;
 
     const { data: order, error: orderError } = await this.supabase.db
       .from('orders')
@@ -126,7 +130,7 @@ export class OrderEngineService {
         total_price: totalPrice,
         customer_note: input.notes || null,
         customer_name: input.customer.name || null,
-        customer_phone: input.customer.phone || null,
+        customer_phone: customerPhone || null,
         customer_address: [input.customer.address, input.customer.district].filter(Boolean).join(', ') || null,
         customer_city: input.customer.city || null,
         customer_district: input.customer.district || null,

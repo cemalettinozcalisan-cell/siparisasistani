@@ -7,8 +7,10 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(InstagramPollingService.name);
   private timer?: NodeJS.Timeout;
   private running = false;
-  private watermark = Math.floor(Date.now() / 1000) - 900;
+  private nextPollAt = 0;
+  private watermark = Math.floor(Date.now() / 1000) - 120;
   private readonly seen = new Set<string>();
+  private readonly conversationUpdatedAt = new Map<string, string>();
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -17,7 +19,8 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     if (String(process.env.INSTAGRAM_POLLING_ENABLED || 'false').toLowerCase() !== 'true') return;
-    this.timer = setInterval(() => void this.poll(), 10_000);
+    this.timer = setInterval(() => void this.poll(), 60_000);
+    setTimeout(() => void this.poll(), 3_000);
   }
 
   onModuleDestroy() {
@@ -25,9 +28,10 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async poll() {
-    if (this.running) return;
+    if (this.running || Date.now() < this.nextPollAt) return;
     this.running = true;
     try {
+      if (!this.supabase?.db) return;
       const tenantId = String(process.env.DEFAULT_TENANT_ID || '').trim();
       if (!tenantId) return;
 
@@ -40,31 +44,35 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
       const extra = (igKey?.extra_config as Record<string, unknown> | null) || {};
       const igId = String(extra.ig_id || igKey?.api_secret || '').trim();
       const pageId = String(extra.page_id || '').trim();
-      if (!igId || !pageId) return;
-
-      const { data: waKey } = await this.supabase.db
-        .from('api_keys')
-        .select('api_key')
-        .eq('tenant_id', tenantId)
-        .eq('provider', 'meta_whatsapp')
-        .eq('active', true)
-        .maybeSingle();
-      const token = String(waKey?.api_key || '').trim();
-      if (!token) return;
+      const token = String(extra.page_token || '').trim();
+      if (!igId || !pageId || !token) return;
 
       const headers = { Authorization: `Bearer ${token}` };
       const conversations = await this.getJson(
-        `https://graph.facebook.com/v23.0/${encodeURIComponent(igId)}/conversations?fields=id,participants&limit=25`,
+        `https://graph.facebook.com/v23.0/${encodeURIComponent(pageId)}/conversations?fields=id,participants,updated_time&limit=25`,
         headers,
       );
-      for (const conversation of (conversations?.data || []) as Record<string, unknown>[]) {
+      const storedConversationId = String(extra.page_conversation_id || '').trim();
+      const listed = (conversations?.data || []) as Record<string, unknown>[];
+      const candidates = listed.length
+        ? listed
+        : storedConversationId
+          ? [{ id: storedConversationId, updated_time: '' }]
+          : [];
+      for (const conversation of candidates) {
+        if (!conversation || typeof conversation !== 'object') continue;
         const conversationId = String(conversation.id || '');
+        const updatedTime = String(conversation.updated_time || '');
         if (!conversationId) continue;
+        if (updatedTime && this.conversationUpdatedAt.get(conversationId) === updatedTime) continue;
         const messages = await this.getJson(
           `https://graph.facebook.com/v23.0/${encodeURIComponent(conversationId)}/messages?fields=id,message,from,created_time&limit=25`,
           headers,
         );
-        for (const message of (messages?.data || []) as Record<string, unknown>[]) {
+        if (!messages) continue;
+        this.conversationUpdatedAt.set(conversationId, updatedTime);
+        for (const message of (messages.data || []) as Record<string, unknown>[]) {
+          if (!message || typeof message !== 'object') continue;
           const messageId = String(message.id || '');
           const text = String(message.message || '').trim();
           const from = (message.from as Record<string, unknown> | undefined) || {};
@@ -93,6 +101,7 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
               },
             ],
           });
+          this.logger.log(`Instagram polling processed ${messageId}`);
         }
       }
     } catch (error) {
@@ -104,7 +113,17 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
 
   private async getJson(url: string, headers: Record<string, string>): Promise<Record<string, unknown> | null> {
     const response = await fetch(url, { headers });
-    if (!response.ok) return null;
+    if (response.status === 403 || response.status === 429) {
+      const retryAfter = Number(response.headers.get('retry-after') || 0);
+      const backoffMs = retryAfter > 0 ? retryAfter * 1000 : 120_000;
+      this.nextPollAt = Date.now() + backoffMs;
+      this.logger.warn(`Instagram polling rate limited (${response.status}); backoff ${Math.round(backoffMs / 1000)}s`);
+      return null;
+    }
+    if (!response.ok) {
+      this.logger.warn(`Instagram polling request failed: HTTP ${response.status}`);
+      return null;
+    }
     return (await response.json().catch(() => null)) as Record<string, unknown> | null;
   }
 }

@@ -16,6 +16,8 @@ export interface AddressValidationOptions {
   businessHint?: string;
   /** AI parsed customer.company_name veya açık işyeri niyeti. */
   businessConfirmed?: boolean;
+  /** Daha once "bilmiyorum" denmis ve tekrar sorulmamasi gereken alanlar. */
+  knownUnknownParts?: AddressMissingPart[];
   /** WhatsApp/metin kanalinda apartman, kapi no ve kat/daire zorunlu degil. */
   optionalBuildingDetails?: boolean;
 }
@@ -53,6 +55,13 @@ function unknownFor(missing: AddressMissingPart, lastMessage: string): boolean {
   return false;
 }
 
+export function unknownAddressPartsFromMessage(text: string): AddressMissingPart[] {
+  const message = normalize(text);
+  if (!isUnknownAddressValue(message)) return [];
+  const parts: AddressMissingPart[] = ['apartman/işyeri', 'kapı no', 'kat/daire', 'mahalle', 'sokak/cadde'];
+  return parts.filter((part) => unknownFor(part, message));
+}
+
 /**
  * Adres metninde eksik görünen bileşenleri döndürür.
  * Kapı no/kat daire gibi alanlar müşteri bilmiyorsa kabul edilebilir; bu durumda
@@ -83,7 +92,12 @@ export function missingAddressParts(
   if (!options.allowUnknown || !lastMessage) return missing;
 
   // İl/ilçe sipariş için zorunludur; "bilmiyorum" ile geçilemez.
-  const filtered = missing.filter((part) => part === 'il' || part === 'ilçe' ? true : !unknownFor(part, lastMessage));
+  const knownUnknown = new Set(options.knownUnknownParts || []);
+  const filtered = missing.filter((part) => {
+    if (part === 'il' || part === 'ilçe') return true;
+    if (knownUnknown.has(part)) return false;
+    return !unknownFor(part, lastMessage);
+  });
 
   // Müşteri/notlar/AI açıkça işyeri dediyse bina adı ve kat/daire zorunlu değil.
   const businessConfirmed =

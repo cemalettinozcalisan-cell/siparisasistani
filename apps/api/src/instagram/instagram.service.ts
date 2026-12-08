@@ -202,6 +202,7 @@ export class InstagramService {
             }
           }
 
+          if (welcomeBody) history.push({ role: 'assistant', content: welcomeBody });
           history.push({ role: 'customer', content: effectiveText });
 
           const result = await this.brain.process({
@@ -243,7 +244,15 @@ export class InstagramService {
             continue;
           }
 
-          const aiReply = result.reply || '';
+          let aiReply = result.reply || '';
+          if (
+            welcomeBody &&
+            isNewSession &&
+            !resetCommand &&
+            /(ho[sş]\s*geldiniz|hos\s*geldiniz|ad[iı]n[iı]z[iı]\s*ve\s*soyad[iı]n[iı]z[iı])/i.test(aiReply)
+          ) {
+            aiReply = '';
+          }
           if (aiReply) {
             const storedMessages = [...history, { role: 'assistant', content: aiReply }];
 
@@ -263,6 +272,11 @@ export class InstagramService {
 
             this.logger.log(`Instagram DM reply sent to ${username}: ${aiReply.substring(0, 80)}`);
             await this.channelHealth.record(tenantId, 'instagram', true);
+          } else if (welcomeBody && isNewSession && !resetCommand) {
+            await this.supabase.db
+              .from('conversation_sessions')
+              .update({ messages: history, updated_at: new Date().toISOString(), status: 'active' })
+              .eq('id', effectiveSessionId);
           }
         } catch (e) {
           this.logger.error(`Instagram DM brain processing failed: ${(e as Error).message}`);
