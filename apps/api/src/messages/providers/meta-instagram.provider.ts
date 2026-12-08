@@ -6,6 +6,8 @@ import { OutboundChannel, OutboundMessage, OutboundSendResult, OutboundHealth } 
 interface MetaInstagramCredentials {
   token: string;
   igId: string;
+  pageId: string;
+  pageToken: string;
 }
 
 /**
@@ -36,7 +38,12 @@ export class MetaInstagramProvider implements OutboundChannel {
     if (!data?.api_key) return null;
     const extra = (data.extra_config as Record<string, unknown> | null) || {};
     const igId = String(extra.ig_id || data.api_secret || '').trim();
-    return { token: data.api_key as string, igId };
+    return {
+      token: data.api_key as string,
+      igId,
+      pageId: String(extra.page_id || '').trim(),
+      pageToken: String(extra.page_token || '').trim(),
+    };
   }
 
   async isConfigured(tenantId: string): Promise<boolean> {
@@ -51,12 +58,20 @@ export class MetaInstagramProvider implements OutboundChannel {
     if (!message.to) return { success: false, error: 'Instagram hedef yok' };
 
     try {
-      // Instagram API with Instagram Login: graph.instagram.com, IG user token, /<IG_ID>/messages.
-      const endpoint = creds.igId ? `${this.graphUrl}/${creds.igId}/messages` : `${this.graphUrl}/me/messages`;
+      const usePage = Boolean(creds.pageId && creds.pageToken);
+      const graphBase = usePage
+        ? this.config.get<string>('FACEBOOK_GRAPH_URL', 'https://graph.facebook.com/v23.0').replace(/\/+$/, '')
+        : this.graphUrl;
+      // Page-linked Instagram events must be answered with the Page token.
+      const endpoint = usePage
+        ? `${graphBase}/${creds.pageId}/messages`
+        : creds.igId
+          ? `${graphBase}/${creds.igId}/messages`
+          : `${graphBase}/me/messages`;
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${creds.token}`,
+          Authorization: `Bearer ${usePage ? creds.pageToken : creds.token}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

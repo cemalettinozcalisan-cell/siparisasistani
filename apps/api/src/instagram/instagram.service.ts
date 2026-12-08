@@ -23,6 +23,8 @@ export class InstagramService {
   private async getTenantConfig(tenantId: string): Promise<{
     token: string;
     igId: string;
+    pageId: string;
+    pageToken: string;
     verifyToken: string;
     appSecret: string;
   }> {
@@ -37,6 +39,8 @@ export class InstagramService {
     return {
       token: String(data?.api_key || ''),
       igId: String(extra.ig_id || data?.api_secret || '').trim(),
+      pageId: String(extra.page_id || '').trim(),
+      pageToken: String(extra.page_token || '').trim(),
       verifyToken: String(extra.verify_token || '').trim(),
       appSecret: String(extra.app_secret || '').trim(),
     };
@@ -70,8 +74,11 @@ export class InstagramService {
     for (const entry of entries) {
       // Tenant izolasyonu: yalnızca bu tenant'a kayıtlı Instagram hesabının event'i işlenir.
       const entryId = String(entry.id || '').trim();
-      if (!cfg.igId || entryId !== cfg.igId) {
-        this.logger.warn(`Instagram webhook tenant mismatch: tenant=${tenantId} entry=${entryId || '-'} expected=${cfg.igId || '-'}`);
+      const expectedIds = [cfg.igId, cfg.pageId].filter(Boolean);
+      if (!expectedIds.length || !expectedIds.includes(entryId)) {
+        this.logger.warn(
+          `Instagram webhook tenant mismatch: tenant=${tenantId} entry=${entryId || '-'} expected=${expectedIds.join('|') || '-'}`,
+        );
         continue;
       }
       const messaging = entry.messaging as Record<string, unknown>[] || [];
