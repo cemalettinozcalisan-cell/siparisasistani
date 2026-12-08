@@ -39,7 +39,7 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
         .from('webhook_events')
         .select('id')
         .eq('provider', 'instagram')
-        .gte('created_at', new Date(Date.now() - 60_000).toISOString())
+        .gte('created_at', new Date(Date.now() - 10_000).toISOString())
         .limit(1);
       if (recentWebhook?.length) return;
 

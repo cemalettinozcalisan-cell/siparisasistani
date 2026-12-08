@@ -74,6 +74,7 @@ interface BrainSessionState {
   pendingUpdate?: boolean;
   products?: { product_name: string; quantity: number; unit?: string }[];
   orderTargetId?: string | null;
+  freeShippingUpsellSuggested?: boolean;
 }
 
 export interface CallSummary {
@@ -226,6 +227,7 @@ export class AiBrainService {
       sessionState.addressUnknownParts = [];
       sessionState.city = undefined;
       sessionState.district = undefined;
+      sessionState.freeShippingUpsellSuggested = false;
       await this.patchSessionState(sessionId, {
         orderTargetId: null,
         pendingUpdate: false,
@@ -237,6 +239,7 @@ export class AiBrainService {
         addressUnknownParts: [],
         city: '',
         district: '',
+        freeShippingUpsellSuggested: false,
       });
     } else if (updateRequest) {
       sessionState.orderTargetId = existingOrderId || recentOrder?.id || sessionState.orderTargetId || null;
@@ -678,6 +681,16 @@ export class AiBrainService {
       tokenCompletion: response.usage?.completionTokens,
       success: true,
     });
+
+    parsed.reply = await this.maybeAppendInstagramFreeShippingUpsell(
+      input,
+      sessionId,
+      sessionState,
+      parsed.reply || response.content,
+      parsed.products,
+      !!parsed.confirmed,
+      settings,
+    );
 
     // Step 10: Session Update
     await this.updateSession(sessionId, input.messages, parsed.reply || response.content, effectiveProvider, parsed.confidence);
@@ -1793,6 +1806,62 @@ export class AiBrainService {
     };
   }
 
+  private async maybeAppendInstagramFreeShippingUpsell(
+    input: BrainInput,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    currentReply: string,
+    parsedProducts: { product_name?: string; quantity?: number; unit?: string }[] | undefined,
+    confirmed: boolean,
+    settings: Record<string, unknown> | null | undefined,
+  ): Promise<string> {
+    const reply = String(currentReply || '').trim();
+    if (input.channel !== 'instagram' || !reply || confirmed) return reply;
+    if (sessionState.freeShippingUpsellSuggested || sessionState.orderTargetId) return reply;
+    if (!settings || settings.cargo_free_enabled !== true) return reply;
+
+    const type = String(settings.cargo_free_type || 'amount');
+    const threshold = type === 'weight'
+      ? Number(settings.cargo_free_weight || 0)
+      : type === 'quantity'
+        ? Number(settings.cargo_free_quantity || 0)
+        : 0;
+    if (!(threshold > 0)) return reply;
+
+    const products = (parsedProducts && parsedProducts.length > 0 ? parsedProducts : sessionState.products) || [];
+    if (!products.length) return reply;
+
+    let current = 0;
+    try {
+      const quote = await this.pricing.quote(
+        input.tenantId,
+        products.map((p) => ({
+          product_name: String(p.product_name || ''),
+          quantity: Number(p.quantity) || 0,
+          unit: p.unit,
+        })),
+      );
+      if (!quote.items.length || quote.free_shipping) return reply;
+      current = type === 'weight' ? quote.total_weight_kg : quote.total_quantity;
+    } catch {
+      return reply;
+    }
+
+    if (!(current > 0) || current >= threshold || threshold - current > 1) return reply;
+
+    if (/ucretsiz[^.!?\n]{0,30}kargo|kargo[^.!?\n]{0,30}ucretsiz/.test(foldTr(reply))) {
+      await this.patchSessionState(sessionId, { freeShippingUpsellSuggested: true });
+      sessionState.freeShippingUpsellSuggested = true;
+      return reply;
+    }
+
+    const thresholdText = `${threshold.toLocaleString('tr-TR')} ${type === 'weight' ? 'kg' : 'adet'}`;
+    const upsell = `Bu arada ${thresholdText} ve üzeri siparişlerde kargo ücretsiz; isterseniz siparişinizi ${thresholdText} ve üzerine tamamlayalım.`;
+    await this.patchSessionState(sessionId, { freeShippingUpsellSuggested: true });
+    sessionState.freeShippingUpsellSuggested = true;
+    return `${reply} ${upsell}`;
+  }
+
   /**
    * Siparis sonrasi kargo/teslimat sorusunu dogum gunu veya fiyat ozeti
    * akisina dusmeden cevaplar. Telefon akisina dokunmaz.
@@ -1804,6 +1873,50 @@ export class AiBrainService {
       /(\d{1,2}[./\s]\d{1,2}[./\s]\d{4}|\d{1,2}\s+[a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+\s+\d{4})/i,
     );
     return match ? parseBirthday(match[0]) : null;
+  }
+
+  private async persistTextPaymentForSideQuestion(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    settings: Record<string, unknown> | null | undefined,
+  ): Promise<string | null> {
+    if (input.channel === 'phone') return null;
+    const folded = foldTr(lastMessage);
+    const mentionsCod = /kap.?da/.test(folded);
+    const mentionsIban = /(havale|iban|eft|transfer)/.test(folded);
+    const negative = /(istemiyorum|istemem|olmas[ıi]n|olmaz|olmayacak|vazge[cç]|gerek\s*yok|yapmayaca[gğ][ıi]m|yapamam|kullanmayaca[gğ][ıi]m|\byok\b)/.test(folded);
+    const availability = /(var\s*m[ıi]|m[uü]mk[uü]n|se[cç]enek|yapabilir|kabul)/.test(folded);
+    const choice = /(olsun|istiyorum|istiyoruz|tercih|se[cç]iyorum|se[cç]elim|se[cç]tim|yapal[ıi]m|kals[ıi]n|olacak|yapaca[gğ][ıi]m|kabul\s+ed(iyorum|erim|elim))/.test(folded);
+    if (negative || (mentionsCod && mentionsIban) || (availability && !choice)) return null;
+
+    const state = await this.getSessionState(sessionId);
+    const paymentResolution = resolveTextPayment({
+      raw: state.paymentRaw || state.payment || '',
+      lastMessage,
+      group: state.paymentGroup,
+      settings: (settings || {}) as TextPaymentSettings,
+    });
+
+    if (paymentResolution.status === 'ready' && paymentResolution.method) {
+      await this.patchSessionState(sessionId, {
+        payment: paymentResolution.method,
+        paymentRaw: '',
+        paymentGroup: paymentResolution.group,
+      });
+      return null;
+    }
+
+    if (paymentResolution.status === 'needs_on_delivery_method' && choice) {
+      await this.patchSessionState(sessionId, {
+        payment: '',
+        paymentRaw: lastMessage.trim(),
+        paymentGroup: 'on_delivery',
+      });
+      return 'Kapıda nakit mi, kredi kartı mı tercih edersiniz?';
+    }
+
+    return null;
   }
 
   private async maybeHandleCargoQuestion(
@@ -1831,6 +1944,12 @@ export class AiBrainService {
       /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|bugun.*(kargo|gonder|teslim)|yarin.*(kargo|gonder|teslim)|takip|kargom\s*nerede)/.test(folded);
     if (!feeQuestion && !timingQuestion) return null;
 
+    const paymentClarification = await this.persistTextPaymentForSideQuestion(
+      input,
+      lastMessage,
+      sessionId,
+      settings,
+    );
     const parts: string[] = [];
     const lastAssistant = [...input.messages]
       .reverse()
@@ -1859,6 +1978,7 @@ export class AiBrainService {
           : this.buildCargoTimingReply(existingOrderId ? order : undefined, settings),
       );
     }
+    if (paymentClarification) parts.push(paymentClarification);
 
     return {
       reply: parts.filter(Boolean).join(' '),
@@ -2019,23 +2139,15 @@ export class AiBrainService {
       'Kap\u0131da nakit veya kredi kart\u0131 ile \u00f6deyebilirsiniz.',
       'Kargo \u00fccreti, \u00fcr\u00fcn bedelinden ayr\u0131 olarak sipari\u015f \u00f6zetinde g\u00f6sterilir.',
     ].join(' ');
-    const state = await this.getSessionState(sessionId);
     const settings = await this.getSettings(input.tenantId);
-    const paymentResolution = resolveTextPayment({
-      raw: lastMessage,
+    const paymentClarification = await this.persistTextPaymentForSideQuestion(
+      input,
       lastMessage,
-      group: state.paymentGroup,
-      settings: (settings || {}) as TextPaymentSettings,
-    });
-    if (paymentResolution.status === 'ready' && paymentResolution.method) {
-      await this.patchSessionState(sessionId, {
-        payment: paymentResolution.method,
-        paymentRaw: '',
-        paymentGroup: paymentResolution.group,
-      });
-    }
+      sessionId,
+      settings,
+    );
     return {
-      reply,
+      reply: [reply, paymentClarification].filter(Boolean).join(' '),
       confidence: 100,
       orderCreated: false,
       sessionId,
