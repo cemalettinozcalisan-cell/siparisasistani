@@ -642,7 +642,7 @@ export class AiBrainService {
           })),
         );
         if (quote.items.length && quote.subtotal > 0) {
-          parsed.reply = this.applyPricingSummary(parsed.reply, quote);
+          parsed.reply = this.applyPricingSummary(parsed.reply, quote, input.channel === 'whatsapp');
         }
       }
     } catch (e) {
@@ -1633,12 +1633,17 @@ export class AiBrainService {
       .split(/\r?\n/)
       .filter((line) => !/^\s*(?:[*\-]\s*)?(kargo|toplam)\s*[:]/i.test(line.trim()))
       .map((line) => line.trim())
+      .filter((line) => !/^\s*[-*•]\s*$/.test(line) && !/^\s*[-*•]\s*\([^)]*\)\s*$/.test(line))
       .filter(Boolean)
       .join('\n')
       .trim();
   }
 
-  private applyPricingSummary(reply: string | undefined, quote: OrderPricingQuote): string {
+  private applyPricingSummary(
+    reply: string | undefined,
+    quote: OrderPricingQuote,
+    preserveAnswer = false,
+  ): string {
     const lines: string[] = [];
     for (const item of quote.items) {
       const unit = String(item.unit || 'KG').toUpperCase();
@@ -1660,7 +1665,22 @@ export class AiBrainService {
       .filter((line) => /\?/.test(line) && !/(toplam|tutar|kargo|TL|lira)/i.test(line))
       .join('\n')
       .trim();
-    return [lines.join('\n'), question].filter(Boolean).join('\n\n');
+
+    if (!preserveAnswer) {
+      return [lines.join('\n'), question].filter(Boolean).join('\n\n');
+    }
+
+    const answer = String(reply || '')
+      .split(/\r?\n|(?<=[.!?])\s+/)
+      .map((line) => line.trim())
+      .filter((line) => line && !/^[-*•]/.test(line) && !/(toplam|tutar|kargo|fiyat|TL|lira)/i.test(line))
+      .find((line) => /(evet|hay[ıi]r|tabii|mümkün|mumkun|ödeyebil|odeyebil|kullanabil|yapabil|kap[ıi]da|nakit|kredi kart|havale|iban)/i.test(line)) || '';
+    const confirmation = String(reply || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => /(onayl[ıi]yor musunuz|onayl[ıi]yorsan[ıi]z|sipari[sş]inizi onay)/i.test(line)) || '';
+
+    return [answer, lines.join('\n'), confirmation].filter(Boolean).join('\n\n');
   }
 
   private async buildOrderCreatedReply(params: {
