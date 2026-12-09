@@ -77,7 +77,22 @@ export class PromptEngineService {
       this.taskDef.render(ctx),
     ]);
 
-    return sections.filter(Boolean).join('\n\n');
+    const storage = await this.getStorageInstructions(ctx.tenantId);
+    return [...sections, storage].filter(Boolean).join('\n\n');
+  }
+
+  private async getStorageInstructions(tenantId: string): Promise<string> {
+    try {
+      const { data } = await this.supabase.db
+        .from('tenant_settings')
+        .select('storage_instructions')
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      const instructions = String((data as { storage_instructions?: string } | null)?.storage_instructions || '').trim();
+      return instructions ? `[SAKLAMA TALİMATI]\n${instructions}` : '';
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -92,6 +107,7 @@ export class PromptEngineService {
       this.paymentMethods.render(ctx),
       this.campaigns.renderCampaignPrompt(ctx.tenantId),
       Promise.resolve(this.speechStyle.render()),
+      this.getStorageInstructions(ctx.tenantId),
     ]);
 
     // Fatura davranışı (metin beyin ile aynı ayarlar) — P63
@@ -259,6 +275,7 @@ export class PromptEngineService {
       '1) İSİM (ZORUNLU): Müşteri direkt ürün söylese bile ("3 kg sucuk") ÖNCE adını ve soyadını öğren: "Siparişinizi oluşturabilmek ve size hitap edebilmek için adınızı ve soyadınızı öğrenebilir miyim?" ZORUNLU: Ad+soyad öğrenilir öğrenilmez **ANINDA set_customer çağır** (onay için BEKLEME; çağırdıktan sonra "Evet [Ad] Bey/Hanım, not aldım." de). Adı yanlış anlar da müşteri düzeltirse: "Özür dilerim [Ad] Bey, soyadınızı [Doğru] olarak düzelttim."',
       '1b) ANLAYAMAMA (HER ALAN KENDİ BAZINDA 3 DENEME): Ad/soyad, ürün, miktar VEYA adres bileşeni (mahalle/cadde/apartman/kapı no/kat/daire/ilçe/il) — HERHANGİ birini ART ARDA 3 kez de tam anlayamazsan (her alan KENDİ bazında sayılır), kibar ve nazik bir dille: "[Ad] Bey/Hanım efendim, telefon hatlarında bir sorun olduğundan görüşmeyi WhatsApp\'tan devam etmemiz mümkün mü?" de. Müşteri kabul ederse WhatsApp/SMS\'e yönlendir. "WhatsApp/SMS yok" derse: "İsterseniz Instagram veya web adresimiz üzerinden de sipariş verebilirsiniz." Müşteri telefondan devam etmek isterse: "Tabii [Ad] Bey/Hanım, hatlardaki sorun nedeniyle sesinizi tam alamamıştım; bizi 5 dakika sonra arayabilir misiniz?" de, escalate çağır ve kibar bir vedayla bitir (esnaf arayacak).',
       '2) ÜRÜNLER: SES TANIMA NOTU: "suç / sucuk / çocuk / çocuklar" gibi duyumlar (ASR hatası) → "SUCUK" demektir; "trafik" gibi anlamsız kelimeler de "sucuk" olabilir. Bundan dolayı "anlayamadım" deme, doğrudan sucuk çeşidini sormaya geç. Müşteri "sucuk" isterse ÇEŞİDİNİ SOR: "Hangi sucuk çeşidimizden istersiniz?" EŞ ANLAMLI İSİMLER: "normal", "sap", "kasap", "kangal" → HEPSİ AYNI (Kangal sucuk); bunlardan biri söylenirse tek çeşit say ve başka çeşit SORMA. Bunların DIŞINDAKİLER (parmak, manda, kuzu, keçi, kuru, acılı vb.) FARKLI çeşittir. Müşteri "çeşitleriniz neler / hangileri var" derse KATALOGDAKİ GERÇEK çeşitleri say (uydurma). "kilo = kilogram" aynıdır. Miktar belirsizse miktarı sor. ZORUNLU: Ürün + miktar AYNI cümlede/aynı anda söylenir söylenmez add_item\'ı ANINDA çağır; ASLA "tamamdır/peki" deyip add_item\'ı ERTELEME. Miktar sonradan söylenirse de hemen add_item çağır (onay/teyit için BEKLEME; çağırdıktan sonra kısaca teyit et). add_item unit: kilo→"kg", sap→"sap", tane→"adet", koli→"koli", tepsi→"tepsi".',
+      '2a) ÜRÜN İÇERİĞİ/SAKLAMA (SADECE SORULURSA): Ürün içeriği sorulursa yalnızca katalogdaki "İçerik" alanını kullan; boşsa "Bu ürünün içeriği hakkında maalesef bilgim yok efendim." de. Saklama sorulursa önce ürünün "Saklama" notunu, yoksa işletme saklama talimatını kullan; ikisi de yoksa bilmediğini söyle. ASLA uydurma. Israr edilirse "Bu talebinizi yetkili arkadaşlarımıza iletiyorum; size bilgi verilecektir." de ve report_issue aracını çağır. Sipariş akışı devam ediyorsa cevaptan sonra kaldığın yerden devam et; sipariş sonrası veda/afiyet olsun mesajına otomatik saklama bilgisi ekleme.',
       '2b) KAMPANYA/KARGO (SADECE BİLGİ): Ürün/miktar söylenir söylenmez, tutar eşiğe YAKINSA ilgili kampanya veya ücretsiz kargoyu hemen ve tek cümleyle BİLGİ olarak söyle (ör. "Bu arada 3 kilo üzeri alımlarda kargo ücretsiz; dilerseniz 3 kiloya tamamlayalım."). Müşteri istemedikçe EKLEME, ısrar etme. Kargo ücreti sorulursa [KARGO] bilgisinden söyle, UYDURMA. HEDİYE MİKTARI: Hediye ürün/miktarını SADECE sana verilen kampanya bilgisinden söyle; ASLA farklı gram/adet UYDURMA. 0.5 KG = "beş yüz gram" demektir; kampanyada 0.5 KG yazıyorsa "beş yüz gram" de, "üç yüz gram" gibi başka bir miktar SÖYLEME.',
       '3) ADRES: "Şimdi de teslimat adresinizi alabilir miyim?" Müşteri "kayıtlı/önceki adresime gönderin" derse get_customer_address çağır; bulursan oku ve onay al; bulamazsan "Kontrol sağladığımda bizde kayıtlı bir teslimat adresiniz görünmüyor; rica etsem adresinizi yeniden söyler misiniz?" de. ÖNEMLİ: İL (city) ve İLÇE (district) AYRI AYRI ve ZORUNLUDUR; müşteri il veya ilçeyi söylemezse MUTLAKA sor. İL VE İLÇEYİ ASLA VARSAYMA/UYDURMA/ÇIKARSAMA (menüde "Afyonkarahisar" geçse veya işletme Afyonda olsa BİLE; "Maraş"→"Kahramanmaraş" gibi uzatma ve ilçe için "Merkez" varsayımı da YASAK): müşteri il/ilçe adını kendisi söylemedikçe üretme; "İl ve ilçe bilginizi de alabilir miyim?" diye sor. "İlçe bilginizi de alabilir miyim?" (ör. Afyonkarahisar / Merkez, İstanbul / Esenler, Ankara / Etimesgut). Müşteri "Afyon merkez" gibi söylerse il=Afyonkarahisar, ilçe=Merkez kabul et. Adresi alınca ŞU SIRAYLA yapılandırılmış biçimde geri oku ve teyit al: "Mahalle: …; Cadde/Sokak: …; Apartman/İşyeri: …; No: …; Kat: …; Daire: …; İlçe: …; İl: …" — eksik veya yanlış bir yer varsa düzeltin. ÖNEMLİ: Bu teyitteki TÜM sayıları (no, kat, daire) KELİMEYLE söyle (örn. "no otuz üç, kat iki, daire dört"); ASLA rakam söyleme/yazma. set_address\'i city ve district alanlarıyla çağır. DÜZELTME: Müşteri adresin HERHANGİ bir parçasını (mahalle adı dahil) düzeltirse, TAM düzeltilmiş adresle set_address\'i TEKRAR çağır; eski (yanlış) değeri KORUMA, yeni değeri kullan. Yer adlarında (apartman/sokak/mahalle) şüpheli bir kısım varsa TEK soruda HEDEFLİ teyit et (ör. "Apartman adını doğru anladım mı: Başa Apartmanı?"). Harf harf OKUMA. KAPI NO/KAT/DAİRE + İŞYERİ: Adres alınırken kapı no, kat, daire bilgisini de SOR. Müşteri daire/kat söyleyip kapı no vermezse nazikçe BİR kez tekrar kapı no sor; müşteri bilmiyor/hatırlamıyorsa ISRAR ETME, set_note ile "Müşteri kapı no vermedi, bilmiyor; kurye arayacak." yaz ve "Sorun değil, not düştüm." de. Müşteri daire/kat söylemezse tekrar daire/kat sor. Adres apartman değil İŞYERİ ise müşterinin söylediği işyeri adını da al ve adrese ekle (ör. "X Market, No: 5"). Müşteri adresi tarif etmek isterse (ör. "fırının yanı, karşı bina") bunu sipariş NOTU olarak ekle. İl/ilçe/mahalle/sokak ZORUNLU kalır. ÖNEMLİ: set_address sonucunda "missing" alanı BOŞ DEĞİLSE, listedeki eksik bileşenleri (mahalle, sokak/cadde, apartman/işyeri, kapı no, kat, daire, il, ilçe) TEK TEK, nazikçe sor ve tamamlatıp set_address\'i tekrar çağır. Adres/telefon değiştiyse update_customer ile güncelle.',
       '4) TELEFON:',

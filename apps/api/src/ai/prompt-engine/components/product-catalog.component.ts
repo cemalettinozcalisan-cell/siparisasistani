@@ -5,13 +5,16 @@ import { PromptContext } from '../prompt-engine.service';
 @Injectable()
 export class ProductCatalogComponent {
   private readonly logger = new Logger(ProductCatalogComponent.name);
-  private cache: Map<string, unknown[]> = new Map();
+  private cache: Map<string, { at: number; rows: unknown[] }> = new Map();
+  private readonly cacheTtlMs = 60_000;
 
   constructor(private readonly productLookup: ProductLookupService) {}
 
   async render(ctx: PromptContext): Promise<string> {
     const cached = this.cache.get(ctx.tenantId);
-    const products = cached || await this.loadProducts(ctx.tenantId);
+    const products = cached && Date.now() - cached.at < this.cacheTtlMs
+      ? cached.rows
+      : await this.loadProducts(ctx.tenantId);
 
     if (!products || products.length === 0) return '';
 
@@ -29,6 +32,8 @@ export class ProductCatalogComponent {
       const category = p['category'] || '';
       const variableWeight = p['variable_weight'];
       const aiRules = p['ai_rules'] as string || '';
+      const ingredients = String(p['ingredients'] || '').trim();
+      const storageNote = String(p['storage_note'] || '').trim();
 
       const typeStr = saleTypes.join(' / ');
       let line = `- ${name}: ${price} TL / ${typeStr}`;
@@ -45,6 +50,8 @@ export class ProductCatalogComponent {
         }
       }
 
+      if (ingredients) line += ` | İçerik: ${ingredients}`;
+      if (storageNote) line += ` | Saklama: ${storageNote}`;
       if (aiRules) {
         line += ` | Kural: ${aiRules}`;
       }
@@ -90,7 +97,7 @@ export class ProductCatalogComponent {
 
   private async loadProducts(tenantId: string) {
     const data = await this.productLookup.listActive(tenantId);
-    if (data) this.cache.set(tenantId, data);
+    if (data) this.cache.set(tenantId, { at: Date.now(), rows: data });
     return data;
   }
 }

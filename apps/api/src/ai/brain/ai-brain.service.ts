@@ -75,6 +75,7 @@ interface BrainSessionState {
   products?: { product_name: string; quantity: number; unit?: string }[];
   orderTargetId?: string | null;
   freeShippingUpsellSuggested?: boolean;
+  productInfoFallbackAsked?: boolean;
 }
 
 export interface CallSummary {
@@ -694,6 +695,14 @@ export class AiBrainService {
       parsed.products,
       !!parsed.confirmed,
       settings,
+    );
+
+    await this.maybeRecordProductInfoRequest(
+      input,
+      lastMessage,
+      sessionId,
+      parsed.reply || response.content,
+      sessionState,
     );
 
     // Step 10: Session Update
@@ -1932,6 +1941,40 @@ export class AiBrainService {
       /(\d{1,2}[./\s]\d{1,2}[./\s]\d{4}|\d{1,2}\s+[a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+\s+\d{4})/i,
     );
     return match ? parseBirthday(match[0]) : null;
+  }
+
+  private async maybeRecordProductInfoRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    reply: string,
+    sessionState: BrainSessionState,
+  ): Promise<void> {
+    if (input.channel === 'phone') return;
+    const text = foldTr(lastMessage);
+    const asksProductInfo = /(icerik|içerik|saklama|saklan|dana mi|dana mı|hindi|tavuk|keci|keçi|manda|ne eti|icinde|içinde)/i.test(text);
+    if (!asksProductInfo) return;
+    const fallback = /(bilgim yok|bilgi veremiyorum|maalesef.*bilgi|yetkili.*iletiyorum|yetkili.*bilgi)/i.test(reply);
+    if (!fallback) return;
+    if (!sessionState.productInfoFallbackAsked && !/iletiyorum/i.test(reply)) {
+      await this.patchSessionState(sessionId, { productInfoFallbackAsked: true });
+      sessionState.productInfoFallbackAsked = true;
+      return;
+    }
+    await this.complaintProcessor.process({
+      tenantId: input.tenantId,
+      customer: {
+        name: sessionState.customerName,
+        phone: sessionState.phone || input.phone,
+      },
+      complaintType: 'product_info',
+      complaintSeverity: 'LOW',
+      description: `Ürün içeriği/saklama bilgisi talebi: "${lastMessage}"`,
+      channel: input.channel,
+      sessionId,
+    });
+    await this.patchSessionState(sessionId, { productInfoFallbackAsked: true });
+    sessionState.productInfoFallbackAsked = true;
   }
 
   private async persistTextPaymentForSideQuestion(

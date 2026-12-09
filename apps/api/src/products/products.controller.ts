@@ -32,9 +32,27 @@ export class ProductsController {
     ];
   }
 
+  private async filterProductPayload(tenantId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const base = new Set([
+      'product_name', 'category', 'price', 'unit', 'sale_types', 'variable_weight',
+      'avg_weight_gr', 'min_weight_gr', 'max_weight_gr', 'ai_rules', 'min_order_qty',
+      'wholesale_price', 'wholesale_min_qty', 'track_stock', 'stock_qty', 'min_stock_qty', 'active',
+    ]);
+    const { data } = await this.supabase.db
+      .from('products')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .limit(1);
+    const columns = data?.[0] ? new Set(Object.keys(data[0])) : base;
+    return Object.fromEntries(Object.entries(body).filter(([key]) => columns.has(key)));
+  }
+
   @Post(':tenantId')
   async create(@Param('tenantId') tenantId: string, @Body() body: Record<string, unknown>) {
-    const productData: Record<string, unknown> = { ...body, tenant_id: tenantId };
+    const productData: Record<string, unknown> = {
+      ...(await this.filterProductPayload(tenantId, body)),
+      tenant_id: tenantId,
+    };
     if (body.sale_types && typeof body.sale_types === 'string') {
       productData.sale_types = JSON.parse(body.sale_types as string);
     }
@@ -68,9 +86,10 @@ export class ProductsController {
 
   @Put(':tenantId/:id')
   async update(@Param('tenantId') tenantId: string, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    const safeBody = await this.filterProductPayload(tenantId, body);
     const { data, error } = await this.supabase.db
       .from('products')
-      .update(body)
+      .update(safeBody)
       .eq('tenant_id', tenantId)
       .eq('id', id)
       .select()

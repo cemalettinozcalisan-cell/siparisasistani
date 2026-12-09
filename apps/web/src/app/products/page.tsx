@@ -11,7 +11,8 @@ interface Product {
   id: string; product_name: string; category: string; price: number; unit: string;
   active: boolean; sale_types: string[]; variable_weight: boolean;
   avg_weight_gr: number | null; min_weight_gr: number | null; max_weight_gr: number | null;
-  ai_rules: string | null; min_order_qty?: number; wholesale_price?: number; wholesale_min_qty?: number;
+  ai_rules: string | null; ingredients?: string | null; storage_note?: string | null;
+  min_order_qty?: number; wholesale_price?: number; wholesale_min_qty?: number;
   stock_qty?: number; min_stock_qty?: number; track_stock?: boolean;
 }
 
@@ -23,6 +24,7 @@ export default function ProductsPage() {
   const [form, setForm] = useState({
     product_name: '', category: '', price: '', unit: 'KG',
     sale_types: ['KG'], variable_weight: false, avg_weight_gr: '', min_weight_gr: '', max_weight_gr: '', ai_rules: '',
+    ingredients: '', storage_note: '',
     min_order_qty: '', wholesale_price: '', wholesale_min_qty: '',
     track_stock: false, stock_qty: '', min_stock_qty: '5',
   });
@@ -47,6 +49,7 @@ export default function ProductsPage() {
       sale_types: p.sale_types || ['KG'], variable_weight: p.variable_weight || false,
       avg_weight_gr: p.avg_weight_gr ? String(p.avg_weight_gr) : '', min_weight_gr: p.min_weight_gr ? String(p.min_weight_gr) : '',
       max_weight_gr: p.max_weight_gr ? String(p.max_weight_gr) : '', ai_rules: p.ai_rules || '',
+      ingredients: p.ingredients || '', storage_note: p.storage_note || '',
       min_order_qty: p.min_order_qty ? String(p.min_order_qty) : '', wholesale_price: p.wholesale_price ? String(p.wholesale_price) : '',
       wholesale_min_qty: p.wholesale_min_qty ? String(p.wholesale_min_qty) : '',
       track_stock: p.track_stock || false, stock_qty: p.stock_qty ? String(p.stock_qty) : '', min_stock_qty: p.min_stock_qty ? String(p.min_stock_qty) : '5',
@@ -94,6 +97,8 @@ export default function ProductsPage() {
     min_weight_gr: form.min_weight_gr ? Number(form.min_weight_gr) : null,
     max_weight_gr: form.max_weight_gr ? Number(form.max_weight_gr) : null,
     ai_rules: form.ai_rules || null,
+    ingredients: form.ingredients || null,
+    storage_note: form.storage_note || null,
     min_order_qty: form.min_order_qty ? Number(form.min_order_qty) : 0,
     wholesale_price: form.wholesale_price ? Number(form.wholesale_price) : null,
     wholesale_min_qty: form.wholesale_min_qty ? Number(form.wholesale_min_qty) : 0,
@@ -110,7 +115,7 @@ export default function ProductsPage() {
       await fetch(`/api/products/${tid}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     }
     setSlideOpen(false);
-    setForm({ product_name: '', category: '', price: '', unit: 'KG', sale_types: ['KG'], variable_weight: false, avg_weight_gr: '', min_weight_gr: '', max_weight_gr: '', ai_rules: '', min_order_qty: '', wholesale_price: '', wholesale_min_qty: '', track_stock: false, stock_qty: '', min_stock_qty: '5' });
+    setForm({ product_name: '', category: '', price: '', unit: 'KG', sale_types: ['KG'], variable_weight: false, avg_weight_gr: '', min_weight_gr: '', max_weight_gr: '', ai_rules: '', ingredients: '', storage_note: '', min_order_qty: '', wholesale_price: '', wholesale_min_qty: '', track_stock: false, stock_qty: '', min_stock_qty: '5' });
     load();
   };
 
@@ -416,6 +421,22 @@ export default function ProductsPage() {
                 {!form.track_stock && (
                   <p className="text-[10px] text-slate-400 flex items-center gap-1"><Infinity size={12} /> Stok takibi kapalı — ürün sınırsız sayılacak</p>
                 )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">İçerik</label>
+                <textarea value={form.ingredients} onChange={e => setForm({ ...form, ingredients: e.target.value })}
+                  rows={3} placeholder="Örn: Dana eti, baharat, tuz. Hindi veya tavuk yok."
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y" />
+                <p className="text-[10px] text-slate-400 mt-0.5">AI yalnızca müşteri içeriği sorduğunda bu alanı kullanır; boşsa içerik uydurmaz.</p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Saklama Koşulları</label>
+                <textarea value={form.storage_note} onChange={e => setForm({ ...form, storage_note: e.target.value })}
+                  rows={3} placeholder="Örn: Taşıma sırasında vakumlu olabilir. Evde vakumdan çıkarıp bir kısmını buzdolabında, kalanını derin dondurucuda saklayın."
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y" />
+                <p className="text-[10px] text-slate-400 mt-0.5">Ürüne özel saklama notu. Boşsa işletme geneli saklama talimatı kullanılır.</p>
               </div>
 
               <div>

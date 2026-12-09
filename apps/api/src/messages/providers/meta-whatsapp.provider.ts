@@ -109,6 +109,35 @@ export class MetaWhatsappProvider implements OutboundChannel {
     }
   }
 
+  async markReadAndTyping(tenantId: string, messageId: string): Promise<boolean> {
+    if (!messageId) return false;
+    const creds = await this.getCredentials(tenantId).catch(() => null);
+    if (!creds?.phoneNumberId || !creds.token) return false;
+    try {
+      const response = await fetch(`${this.graphUrl}/${creds.phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: messageId,
+          typing_indicator: { type: 'text' },
+        }),
+      });
+      if (!response.ok) {
+        this.logger.warn(`Meta WhatsApp typing failed: HTTP ${response.status}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      this.logger.warn(`Meta WhatsApp typing error: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
   async healthCheck(tenantId?: string): Promise<OutboundHealth> {
     if (!tenantId) return { healthy: false, configured: false, message: 'tenantId gerekli' };
     const creds = await this.getCredentials(tenantId);

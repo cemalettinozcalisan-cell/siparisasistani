@@ -128,6 +128,8 @@ export class WhatsappService {
     const text = String(msg.text?.body || '').trim();
     if (!text) return;
 
+    void this.whatsapp.markReadAndTyping(tenantId, messageId).catch(() => undefined);
+
     await this.conversations.addMessage({
       tenantId,
       conversationId: convId,

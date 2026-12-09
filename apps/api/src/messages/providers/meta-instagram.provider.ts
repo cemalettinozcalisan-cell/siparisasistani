@@ -97,6 +97,43 @@ export class MetaInstagramProvider implements OutboundChannel {
     }
   }
 
+  async sendSenderAction(
+    tenantId: string,
+    recipientId: string,
+    action: 'typing_on' | 'typing_off' | 'mark_seen',
+  ): Promise<boolean> {
+    if (!recipientId) return false;
+    const creds = await this.getCredentials(tenantId).catch(() => null);
+    if (!creds) return false;
+    try {
+      const usePage = Boolean(creds.pageId && creds.pageToken);
+      const graphBase = usePage
+        ? this.config.get<string>('FACEBOOK_GRAPH_URL', 'https://graph.facebook.com/v23.0').replace(/\/+$/, '')
+        : this.graphUrl;
+      const endpoint = usePage
+        ? `${graphBase}/${creds.pageId}/messages`
+        : creds.igId
+          ? `${graphBase}/${creds.igId}/messages`
+          : `${graphBase}/me/messages`;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${usePage ? creds.pageToken : creds.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ recipient: { id: recipientId }, sender_action: action }),
+      });
+      if (!response.ok) {
+        this.logger.warn(`Meta Instagram sender action failed: HTTP ${response.status}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      this.logger.warn(`Meta Instagram sender action error: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
   async healthCheck(tenantId?: string): Promise<OutboundHealth> {
     if (!tenantId) return { healthy: false, configured: false, message: 'tenantId gerekli' };
     const creds = await this.getCredentials(tenantId);

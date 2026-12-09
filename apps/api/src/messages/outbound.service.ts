@@ -53,6 +53,22 @@ export class OutboundService {
     return this.factory.isConfigured(channel, tenantId);
   }
 
+  async sendInstagramSenderAction(
+    tenantId: string,
+    recipientId: string,
+    action: 'typing_on' | 'typing_off' | 'mark_seen',
+  ): Promise<boolean> {
+    const channel = this.factory.getChannel('instagram') as unknown as {
+      sendSenderAction?: (tenantId: string, recipientId: string, action: 'typing_on' | 'typing_off' | 'mark_seen') => Promise<boolean>;
+    };
+    if (!channel?.sendSenderAction) return false;
+    try {
+      return await channel.sendSenderAction(tenantId, recipientId, action);
+    } catch {
+      return false;
+    }
+  }
+
   private mapChannel(channel: OutboundChannelName): 'phone' | 'sms' | 'whatsapp' | 'instagram' {
     switch (channel) {
       case 'whatsapp':

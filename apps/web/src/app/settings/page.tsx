@@ -754,6 +754,16 @@ export default function SettingsPage() {
               placeholder="Gastronomi şehri Afyonkarahisar'dan sevgiler saygılar, firma; ben yapay zeka asistanı asistan. KVKK kapsamında görüşmelerimiz kaydedilmektedir; aydınlatma metnine kvkk_link adresinden ulaşabilirsiniz. Size nasıl yardımcı olabilirim?"
               className="w-full px-3 py-2 border border-gray-200 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-900 text-gray-900 dark:text-white resize-y" />
           </div>
+          <div>
+            <label className="text-xs font-medium text-gray-500 dark:text-slate-400 block mb-1">AI Saklama Talimatı</label>
+            <textarea value={String(settings.storage_instructions ?? '')}
+              onChange={(e) => update('storage_instructions', e.target.value)}
+              onBlur={(e) => saveAndKeep('storage_instructions', e.target.value)}
+              rows={4}
+              placeholder="Ürünler taşıma sırasında vakumlu olabilir. Evinize ulaştığında vakumdan çıkarıp ihtiyacınız olan kısmı buzdolabında, kalan kısmı derin dondurucuda saklayın."
+              className="w-full px-3 py-2 border border-gray-200 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-900 text-gray-900 dark:text-white resize-y" />
+            <p className="text-[10px] text-slate-400 mt-1">Ürün bazlı saklama notu yoksa bu talimat kullanılır. AI yalnızca müşteri sorduğunda söyler; sipariş sonrası mesaja otomatik eklemez.</p>
+          </div>
         </div>
         <div className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-xl border border-slate-100 dark:border-slate-700">
           <div>

@@ -17,9 +17,7 @@ export class ProductLookupService {
   async listActive(tenantId: string): Promise<Record<string, unknown>[]> {
     const { data } = await this.supabase.db
       .from('products')
-      .select(
-        'id, product_name, category, price, unit, sale_types, variable_weight, avg_weight_gr, min_weight_gr, max_weight_gr, ai_rules, min_order_qty, wholesale_price, wholesale_min_qty, active, created_at',
-      )
+      .select('*')
       .eq('tenant_id', tenantId)
       .eq('active', true)
       .order('product_name');
@@ -56,7 +54,7 @@ export class ProductLookupService {
 
     const { data } = await this.supabase.db
       .from('products')
-      .select('id, product_name, price, unit, sale_types, variable_weight, avg_weight_gr, min_weight_gr, max_weight_gr, wholesale_price, wholesale_min_qty, active')
+      .select('*')
       .eq('tenant_id', tenantId)
       .eq('active', true)
       .eq('product_name', clean)
@@ -66,7 +64,7 @@ export class ProductLookupService {
 
     const fallback = await this.supabase.db
       .from('products')
-      .select('id, product_name, price, unit, sale_types, variable_weight, avg_weight_gr, min_weight_gr, max_weight_gr, wholesale_price, wholesale_min_qty, active')
+      .select('*')
       .eq('tenant_id', tenantId)
       .eq('active', true)
       .ilike('product_name', `%${clean}%`)
