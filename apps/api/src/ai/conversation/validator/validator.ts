@@ -5,7 +5,16 @@ import { validateTrLocation } from '../../../geo/tr-geo';
 
 const OrderSchema = z.object({
   customer: z.object({
-    name: z.string().min(2, 'Müşteri adı en az 2 karakter olmalı'),
+    name: z.string()
+      .min(2, 'Müşteri adı en az 2 karakter olmalı')
+      .refine(
+        (name) => name
+          .trim()
+          .split(/\s+/)
+          .filter((part) => part && !/^(bey|han[ıi]m|efendim)$/i.test(part))
+          .length >= 2,
+        'Müşteri adı ve soyadı birlikte gerekli',
+      ),
     phone: z.string().min(10, 'Geçersiz telefon numarası'),
     address: z.string().nullish(),
     city: z.string().nullish(),

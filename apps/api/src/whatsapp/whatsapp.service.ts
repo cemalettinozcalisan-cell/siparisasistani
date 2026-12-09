@@ -6,7 +6,7 @@ import { WebhookDedupService } from '../webhook/webhook-dedup.service';
 import { ChannelHealthService } from '../channel-health/channel-health.service';
 import { WhatsAppConversationsService } from './conversations/conversations.service';
 import { MetaWhatsappProvider } from '../messages/providers/meta-whatsapp.provider';
-import { generateSessionLabel, isResetCommand, sessionWindowStart } from '../common/chat-session';
+import { generateSessionLabel, isResetCommand, whatsappSessionWindowStart } from '../common/chat-session';
 import { normalizeTrPhone } from '../common/phone';
 
 interface WaMessage {
@@ -393,7 +393,7 @@ export class WhatsappService {
         .eq('phone', phone)
         .eq('channel', 'whatsapp')
         .or('status.eq.active,and(status.eq.completed,order_id.not.is.null)')
-        .gte(windowColumn, sessionWindowStart())
+        .gte(windowColumn, whatsappSessionWindowStart())
         .order('created_at', { ascending: false })
         .limit(1);
 

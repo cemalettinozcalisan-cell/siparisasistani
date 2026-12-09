@@ -642,7 +642,11 @@ export class AiBrainService {
           })),
         );
         if (quote.items.length && quote.subtotal > 0) {
-          parsed.reply = this.applyPricingSummary(parsed.reply, quote, input.channel === 'whatsapp');
+          parsed.reply = this.applyPricingSummary(
+            parsed.reply,
+            quote,
+            input.channel === 'whatsapp' || input.channel === 'instagram',
+          );
         }
       }
     } catch (e) {
@@ -1015,6 +1019,8 @@ export class AiBrainService {
         reply = 'İl bilgisi geçerli değil. Hangi ilde olduğunuzu tekrar söyler misiniz?';
       } else if (/phone|telefon/i.test(validationText)) {
         reply = 'Telefon numarasını tekrar alabilir miyim?';
+      } else if (/customer\.name|ad soyad|soyad|Müşteri adı ve soyadı/i.test(validationText)) {
+        reply = 'Soyadınızı da alabilir miyim?';
       } else if (/address|adres/i.test(validationText)) {
         reply = 'Teslimat adresini tekrar söyler misiniz? Mahalle, sokak, kapı no, ilçe ve il birlikte olsun.';
       }

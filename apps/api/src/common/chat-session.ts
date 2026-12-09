@@ -24,6 +24,19 @@ export function sessionWindowStart(): string {
   return new Date(Date.now() - sessionWindowMinutes() * 60 * 1000).toISOString();
 }
 
+export function whatsappSessionWindowMinutes(): number {
+  const raw = Number(
+    process.env.WHATSAPP_SESSION_WINDOW_MINUTES ||
+    process.env.TEXT_SESSION_WINDOW_MINUTES ||
+    '15',
+  );
+  return Number.isFinite(raw) && raw > 0 ? raw : 15;
+}
+
+export function whatsappSessionWindowStart(): string {
+  return new Date(Date.now() - whatsappSessionWindowMinutes() * 60 * 1000).toISOString();
+}
+
 export function instagramSessionWindowMinutes(): number {
   const raw = Number(process.env.INSTAGRAM_SESSION_WINDOW_MINUTES || '10080');
   return Number.isFinite(raw) && raw > 0 ? raw : 10080;
