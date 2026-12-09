@@ -1816,7 +1816,7 @@ export class AiBrainService {
     settings: Record<string, unknown> | null | undefined,
   ): Promise<string> {
     const reply = String(currentReply || '').trim();
-    if (input.channel !== 'instagram' || !reply || confirmed) return reply;
+    if ((input.channel !== 'instagram' && input.channel !== 'whatsapp') || !reply || confirmed) return reply;
     if (sessionState.freeShippingUpsellSuggested || sessionState.orderTargetId) return reply;
     if (!settings || settings.cargo_free_enabled !== true) return reply;
 
@@ -1828,7 +1828,9 @@ export class AiBrainService {
         : 0;
     if (!(threshold > 0)) return reply;
 
-    const products = (parsedProducts && parsedProducts.length > 0 ? parsedProducts : sessionState.products) || [];
+    const parsedNorm = this.normalizeUpsellProducts(parsedProducts);
+    const sessionNorm = this.normalizeUpsellProducts(sessionState.products);
+    const products = parsedNorm.length > 0 ? parsedNorm : sessionNorm;
     if (!products.length) return reply;
 
     let current = 0;
@@ -1860,6 +1862,37 @@ export class AiBrainService {
     await this.patchSessionState(sessionId, { freeShippingUpsellSuggested: true });
     sessionState.freeShippingUpsellSuggested = true;
     return `${reply} ${upsell}`;
+  }
+
+  private normalizeUpsellProducts(value: unknown): { product_name: string; quantity: number; unit?: string }[] {
+    if (!Array.isArray(value)) return [];
+    const products: { product_name: string; quantity: number; unit?: string }[] = [];
+    for (const item of value) {
+      if (item && typeof item === 'object') {
+        const parsed = item as { product_name?: unknown; name?: unknown; quantity?: unknown; unit?: unknown };
+        const productName = String(parsed.product_name ?? parsed.name ?? '').trim();
+        const quantity = Number(String(parsed.quantity ?? '').replace(',', '.'));
+        if (!productName || !Number.isFinite(quantity) || quantity <= 0) continue;
+        products.push({
+          product_name: productName,
+          quantity,
+          unit: parsed.unit ? String(parsed.unit) : undefined,
+        });
+        continue;
+      }
+      if (typeof item === 'string') {
+        const match = item.trim().match(/^(.+?)\s*-\s*(\d+(?:[.,]\d+)?)\s*(kg|adet|sap|koli|tepsi|palet)?\s*$/i);
+        if (!match) continue;
+        const quantity = Number(match[2].replace(',', '.'));
+        if (!Number.isFinite(quantity) || quantity <= 0) continue;
+        products.push({
+          product_name: match[1].trim(),
+          quantity,
+          unit: match[3]?.toUpperCase(),
+        });
+      }
+    }
+    return products;
   }
 
   /**
