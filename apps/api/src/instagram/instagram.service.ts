@@ -298,7 +298,6 @@ export class InstagramService {
               .eq('id', effectiveSessionId);
 
             await this.sendMessage(conv.id, tenantId, aiReply, igUserId);
-            void this.outbound.sendInstagramSenderAction(tenantId, igUserId, 'typing_off').catch(() => undefined);
 
             this.logger.log(`Instagram DM reply sent to ${username}: ${aiReply.substring(0, 80)}`);
             await this.channelHealth.record(tenantId, 'instagram', true);
@@ -311,6 +310,8 @@ export class InstagramService {
         } catch (e) {
           this.logger.error(`Instagram DM brain processing failed: ${(e as Error).message}`);
           await this.channelHealth.record(tenantId, 'instagram', false, { error: (e as Error).message, errorCode: 'INSTAGRAM_PROCESS' });
+        } finally {
+          void this.outbound.sendInstagramSenderAction(tenantId, igUserId, 'typing_off').catch(() => undefined);
         }
       }
     }

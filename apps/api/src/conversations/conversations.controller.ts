@@ -144,10 +144,38 @@ export class ConversationsController {
         }));
       }
 
-      // WhatsApp: yalnızca BU oturumun mesajları (telefonun tüm geçmişi DEĞİL)
+      // WhatsApp: gerçek mesaj tablosunu kullan; audit yalnızca fallback.
       const sessionChannel = (session as any).channel;
       let waMessages: any[] = [];
       if (sessionChannel === 'whatsapp') {
+        const sessionPhone = String((session as any).phone || '').trim();
+        if (sessionPhone) {
+          const { data: waConvs } = await this.supabase.db
+            .from('whatsapp_conversations')
+            .select('id')
+            .eq('tenant_id', tenantId)
+            .eq('phone', sessionPhone);
+          const convIds = (waConvs || [])
+            .map((c: Record<string, unknown>) => String(c.id || ''))
+            .filter(Boolean);
+          if (convIds.length) {
+            const sessionStart = String((session as any).created_at || '');
+            const sessionEnd = String((session as any).ended_at || new Date().toISOString());
+            let query = this.supabase.db
+              .from('whatsapp_messages')
+              .select('id, direction, body, message, media_url, created_at')
+              .eq('tenant_id', tenantId)
+              .in('conversation_id', convIds)
+              .order('created_at', { ascending: true })
+              .limit(500);
+            if (sessionStart) query = query.gte('created_at', sessionStart);
+            if (sessionEnd) query = query.lte('created_at', sessionEnd);
+            const { data: actualMessages } = await query;
+            waMessages = (actualMessages || []) as any[];
+          }
+        }
+      }
+      if (sessionChannel === 'whatsapp' && waMessages.length === 0) {
         waMessages = ((audits || []) as any[]).flatMap((a) => {
           const out: any[] = [];
           if (a.user_message) {
