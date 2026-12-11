@@ -16,7 +16,7 @@ import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './wh
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
 import { customerSalutation } from '../../common/customer-salutation';
-import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromMessage, type AddressMissingPart } from '../../common/address';
+import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
 
 export interface BrainInput {
   tenantId: string;
@@ -204,6 +204,10 @@ export class AiBrainService {
     const freshSession = sessionState.skipMemory === true && (!isWhatsApp || !sessionOrderId);
     const recentOrder = await this.orderEngine.findRecentOrderByPhone(input.tenantId, input.phone);
     const existingOrderId = freshSession && !isWhatsApp ? undefined : sessionOrderId;
+    // Test/no-memory oturumunda `freshSession` true kalsa bile bu oturumda oluşmuş
+    // siparişi idempotency için kullan. Aksi halde aynı sipariş ikinci kez açılabilir.
+    const sessionHasOrder = !!(sessionOrderId || sessionState.orderTargetId);
+    const orderContextId = existingOrderId || sessionOrderId || sessionState.orderTargetId || undefined;
     const updateRequest = !!recentOrder && /(ekle|ilave|güncelle|guncelle|mevcut\s+sipariş|mevcut\s+siparis|siparişime|siparisime|üzerine|uzerine|ekstra)/i.test(lastMessage);
     const newOrderRequest = /(yeni\s+sipariş|yeni\s+siparis|ayrı\s+sipariş|ayri\s+siparis|başka\s+sipariş|baska\s+siparis)/i.test(lastMessage);
     // Taze WhatsApp oturumunda her turda taslagi sifirlama. Aksi halde
@@ -249,8 +253,8 @@ export class AiBrainService {
     }
     const contextOrder = isWhatsApp && freshSession && !updateRequest
       ? undefined
-      : existingOrderId
-        ? await this.getOrderContext(existingOrderId)
+      : orderContextId
+        ? await this.getOrderContext(orderContextId)
         : recentOrder;
     let orderStatus = String(contextOrder?.status || '');
     let cargoStatus = String(contextOrder?.cargo_status || '');
@@ -306,7 +310,7 @@ export class AiBrainService {
       input,
       lastMessage,
       sessionId,
-      existingOrderId,
+      orderContextId,
     );
     if (cancelReply) return cancelReply;
 
@@ -323,7 +327,7 @@ export class AiBrainService {
       input,
       lastMessage,
       sessionId,
-      existingOrderId,
+      orderContextId,
       contextOrder,
       sessionState.products,
       settings,
@@ -340,8 +344,8 @@ export class AiBrainService {
     // Step 5: Prompt
     const tenantName = await this.getTenantName(input.tenantId);
     const skipMemory = await this.getSkipMemory(sessionId);
-    const paymentState = existingOrderId
-      ? await this.getOrderPaymentState(existingOrderId)
+    const paymentState = orderContextId
+      ? await this.getOrderPaymentState(orderContextId)
       : { pendingDekont: false, dekontReceived: false };
     const { pendingDekont, dekontReceived } = paymentState;
 
@@ -546,13 +550,13 @@ export class AiBrainService {
     else parsed.confirmed = false;
     const finalIntent = parsed.confirmed || aiWantsFinal || userWantsFinal;
 
-    const unknownAddressNote = addressUnknownNote(lastMessage);
+    const unknownAddressNote = addressUnknownNote(lastMessage, lastAssistantText);
     if (unknownAddressNote) {
       parsed.notes = [String(parsed.notes || '').trim(), unknownAddressNote].filter(Boolean).join(' ');
     }
     const knownUnknownParts = input.channel === 'instagram'
       ? Array.from(
-          new Set([...(sessionState.addressUnknownParts || []), ...unknownAddressPartsFromMessage(lastMessage)]),
+          new Set([...(sessionState.addressUnknownParts || []), ...unknownAddressPartsFromContext(lastMessage, lastAssistantText)]),
         )
       : [];
 
@@ -796,10 +800,12 @@ export class AiBrainService {
     // Step 11: Order Engine (only if validated + confirmed)
     // TOPTAN: AI, ürünlerde tanımlı wholesale_price'ı kullanarak müşteri onayıyla
     // normal sipariş gibi kurar (source=WHOLESALE). Esnafa ayrıca sormaz.
-    const stickyTargetId = !wantsNew && !freshSession ? (sessionState.orderTargetId || undefined) : undefined;
-    const targetOrderId = existingOrderId || stickyTargetId || (updateRequest ? recentOrder?.id : undefined);
+    const stickyTargetId = !wantsNew
+      ? (sessionState.orderTargetId || orderContextId || undefined)
+      : undefined;
+    const targetOrderId = orderContextId || stickyTargetId || (updateRequest ? recentOrder?.id : undefined);
     const targetOrderNumber =
-      targetOrderId === existingOrderId
+      targetOrderId === orderContextId
         ? existingOrderNumber
         : targetOrderId === stickyTargetId && recentOrder?.id === stickyTargetId
           ? recentOrder?.order_number
@@ -979,7 +985,7 @@ export class AiBrainService {
       orderFlow &&
       addressComplete &&
       !!normalizedPayment &&
-      (!existingOrderId || wantsNew) &&
+      (!orderContextId || wantsNew) &&
       !parsed.confirmed;
     if (readyButUnconfirmed) {
       const summaryLines: string[] = ['Sipari\u015f \u00f6zeti:'];
@@ -1037,7 +1043,7 @@ export class AiBrainService {
       !validation.valid &&
       validation.errors.length > 0 &&
       validation.errors.every((err) => /confirmed|onaylanmad/i.test(err));
-    if (onlyConfirmationMissing && !nameMissing && completeName && !parsed.confirmed && !addressBlocked && !paymentBlocked && !readyButUnconfirmed && !infoRequest && addressComplete && !!normalizedPayment) {
+    if (onlyConfirmationMissing && !orderContextId && !nameMissing && completeName && !parsed.confirmed && !addressBlocked && !paymentBlocked && !readyButUnconfirmed && !infoRequest && addressComplete && !!normalizedPayment) {
       return {
         reply: 'Bilgileriniz tamam. Siparişinizi onaylıyor musunuz?',
         confidence: parsed.confidence || 0,
@@ -1083,7 +1089,7 @@ export class AiBrainService {
       };
     }
 
-    if (validation.valid && parsed.confirmed && !addressBlocked && !paymentBlocked && !infoRequest && !!normalizedPayment) {
+    if (validation.valid && parsed.confirmed && (!orderContextId || wantsNew) && !addressBlocked && !paymentBlocked && !infoRequest && !!normalizedPayment) {
       try {
         const orderInput = this.parser.toOrderInput(parsed, input.channel);
         orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
@@ -2097,6 +2103,12 @@ export class AiBrainService {
       sessionId,
       settings,
     );
+    if (existingOrderId && /(bugun|bug\u00fcn).*kargo|kargoya|kargola|bugun.*gonder|bug\u00fcn.*g\u00f6nder/.test(folded)) {
+      await this.supabase.db
+        .from('orders')
+        .update({ customer_note: lastMessage })
+        .eq('id', existingOrderId);
+    }
     const parts: string[] = [];
     const lastAssistant = [...input.messages]
       .reverse()
@@ -2266,6 +2278,76 @@ export class AiBrainService {
     };
   }
 
+  private async buildReadyOrderSummaryFromState(
+    input: BrainInput,
+    sessionState: BrainSessionState,
+    sessionOrderId?: string,
+  ): Promise<string | null> {
+    if (sessionOrderId || sessionState.orderTargetId) return null;
+
+    const products = this.normalizeUpsellProducts(sessionState.products);
+    if (!products.length) return null;
+    if (!this.isCompleteCustomerName(sessionState.customerName)) return null;
+
+    const address = String(sessionState.address || '').trim();
+    const city = String(sessionState.city || '').trim();
+    const district = String(sessionState.district || '').trim();
+    if (!address || !city || !district) return null;
+    if (input.channel === 'instagram' && !String(sessionState.phone || input.phone || '').trim()) {
+      return null;
+    }
+
+    const missingAddress = missingAddressParts(address, city, district, {
+      allowUnknown: true,
+      businessHint: sessionState.companyName || '',
+      businessConfirmed: sessionState.businessConfirmed === true,
+      knownUnknownParts: sessionState.addressUnknownParts || [],
+      optionalBuildingDetails: input.channel === 'whatsapp',
+    });
+    if (missingAddress.length) return null;
+
+    const payment = String(sessionState.payment || '').trim();
+    if (!payment) return null;
+
+    const summaryLines: string[] = ['Sipariş \u00f6zeti:'];
+    try {
+      const quote = await this.pricing.quote(input.tenantId, products);
+      if (quote.items.length) {
+        for (const item of quote.items) {
+          const unit = String(item.unit || 'KG').toUpperCase();
+          const qty = Number(item.quantity || 0).toLocaleString('tr-TR');
+          summaryLines.push(
+            `- ${qty} ${unit} ${item.product_name}: ${Number(item.total || 0).toLocaleString('tr-TR')} TL`,
+          );
+        }
+        summaryLines.push(`- Kargo: ${quote.free_shipping ? '\u00dccretsiz' : `${quote.shipping.toLocaleString('tr-TR')} TL`}`);
+        summaryLines.push(`Toplam: ${quote.total.toLocaleString('tr-TR')} TL`);
+      } else {
+        for (const product of products) {
+          const unit = String(product.unit || 'KG').toUpperCase();
+          summaryLines.push(`- ${product.quantity.toLocaleString('tr-TR')} ${unit} ${product.product_name}`);
+        }
+      }
+    } catch {
+      for (const product of products) {
+        const unit = String(product.unit || 'KG').toUpperCase();
+        summaryLines.push(`- ${product.quantity.toLocaleString('tr-TR')} ${unit} ${product.product_name}`);
+      }
+    }
+
+    summaryLines.push(`- Teslimat: ${formatAddressWithLocation(address, district, city)}`);
+    const paymentLabel = payment === 'iban'
+      ? 'Havale/EFT'
+      : payment === 'cash_on_delivery'
+        ? 'Kap\u0131da nakit'
+        : payment === 'kapida_kart'
+          ? 'Kap\u0131da kredi kart\u0131'
+          : 'Kap\u0131da \u00f6deme';
+    summaryLines.push(`- \u00d6deme: ${paymentLabel}`);
+    summaryLines.push('', 'Sipari\u015finizi onayl\u0131yor musunuz?');
+    return summaryLines.join('\n');
+  }
+
   /**
    * Kapida odeme ek ucreti sorusunu metin kanallarinda deterministik cevaplar.
    * Telefon akisina dokunmaz.
@@ -2293,8 +2375,11 @@ export class AiBrainService {
       sessionId,
       settings,
     );
+    const sessionState = await this.getSessionState(sessionId);
+    const sessionOrderId = await this.getSessionOrderId(sessionId);
+    const summary = await this.buildReadyOrderSummaryFromState(input, sessionState, sessionOrderId);
     return {
-      reply: [reply, paymentClarification].filter(Boolean).join(' '),
+      reply: [reply, paymentClarification, summary].filter(Boolean).join('\n\n'),
       confidence: 100,
       orderCreated: false,
       sessionId,

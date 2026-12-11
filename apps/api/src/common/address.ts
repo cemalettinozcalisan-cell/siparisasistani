@@ -63,6 +63,28 @@ export function unknownAddressPartsFromMessage(text: string): AddressMissingPart
 }
 
 /**
+ * Yalın "bilmiyorum/hatırlamıyorum" cevabını, son asistan mesajının sorduğu
+ * adres alanıyla eşleştirir. Örn. "Kapı no?" sorusuna "Bilmiyorum" denirse
+ * kapı no bilinmiyor kabul edilir; aynı soru tekrar sorulmaz.
+ */
+export function unknownAddressPartsFromContext(
+  text: string,
+  lastAssistant?: string,
+): AddressMissingPart[] {
+  const direct = unknownAddressPartsFromMessage(text);
+  if (direct.length || !isUnknownAddressValue(text)) return direct;
+
+  const assistant = normalize(lastAssistant || '');
+  if (!assistant) return [];
+
+  const parts: AddressMissingPart[] = [];
+  if (/kap[ıi].{0,20}(no|numara)|kap[ıi]\s*no/.test(assistant)) parts.push('kapı no');
+  if (/(kat|daire)/.test(assistant)) parts.push('kat/daire');
+  if (/(apartman|işyeri|isyeri|site|blok)/.test(assistant)) parts.push('apartman/işyeri');
+  return parts;
+}
+
+/**
  * Adres metninde eksik görünen bileşenleri döndürür.
  * Kapı no/kat daire gibi alanlar müşteri bilmiyorsa kabul edilebilir; bu durumda
  * son mesajdaki "bilmiyorum" ifadesi ilgili alanı eksik listesinden çıkarır.
@@ -89,14 +111,14 @@ export function missingAddressParts(
   if (!city || !String(city).trim()) missing.push('il');
   if (!district || !String(district).trim()) missing.push('ilçe');
 
-  if (!options.allowUnknown || !lastMessage) return missing;
+  if (!options.allowUnknown) return missing;
 
   // İl/ilçe sipariş için zorunludur; "bilmiyorum" ile geçilemez.
   const knownUnknown = new Set(options.knownUnknownParts || []);
   const filtered = missing.filter((part) => {
     if (part === 'il' || part === 'ilçe') return true;
     if (knownUnknown.has(part)) return false;
-    return !unknownFor(part, lastMessage);
+    return !lastMessage || !unknownFor(part, lastMessage);
   });
 
   // Müşteri/notlar/AI açıkça işyeri dediyse bina adı ve kat/daire zorunlu değil.
@@ -115,13 +137,13 @@ export function addressMissingPrompt(missing: AddressMissingPart[]): string {
   return `Adresinizde şu bilgiler eksik görünüyor: ${missing.join(', ')}. Rica etsem eksik bilgileri tamamlar mısınız?`;
 }
 
-export function addressUnknownNote(lastMessage: string): string {
-  const m = normalize(lastMessage);
+export function addressUnknownNote(lastMessage: string, lastAssistant?: string): string {
+  const parts = unknownAddressPartsFromContext(lastMessage, lastAssistant);
   const notes: string[] = [];
-  if (isUnknownAddressValue(m) && /(kap[ıi]|no|numara)/.test(m)) {
+  if (parts.includes('kapı no')) {
     notes.push('Kapı no bilinmiyor; kurye arayacak.');
   }
-  if (isUnknownAddressValue(m) && /(kat|daire)/.test(m)) {
+  if (parts.includes('kat/daire')) {
     notes.push('Kat/daire bilinmiyor; kurye arayacak.');
   }
   return notes.join(' ');

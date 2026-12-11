@@ -255,7 +255,6 @@ export class InstagramService {
             if (!welcomeBody) {
               try {
                 welcomeBody = await this.brain.buildTextWelcome(tenantId);
-                await this.saveMessage(conv.id, tenantId, 'outgoing', welcomeBody);
                 await this.sendMessage(conv.id, tenantId, welcomeBody);
               } catch (e) {
                 this.logger.warn(`Instagram KVKK/karşılama gönderilemedi: ${(e as Error).message}`);

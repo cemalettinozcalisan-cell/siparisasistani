@@ -8,6 +8,7 @@ import { WhatsAppConversationsService } from './conversations/conversations.serv
 import { MetaWhatsappProvider } from '../messages/providers/meta-whatsapp.provider';
 import { generateSessionLabel, isResetCommand, whatsappSessionWindowStart } from '../common/chat-session';
 import { normalizeTrPhone } from '../common/phone';
+import { foldTr } from '../common/text-normalize';
 
 interface WaMessage {
   id?: string;
@@ -128,7 +129,12 @@ export class WhatsappService {
     const text = String(msg.text?.body || '').trim();
     if (!text) return;
 
-    void this.whatsapp.markReadAndTyping(tenantId, messageId).catch(() => undefined);
+    const { sessionId, history } = await this.loadSession(tenantId, phone);
+    // Son AI cevabı zaten vedaysa "iyi günler" için boş cevap dönecek.
+    // Bu durumda typing göstergesi başlatma; WhatsApp'ta typing_off API'si yok.
+    if (!this.isClosingWithoutReply(text, history)) {
+      void this.whatsapp.markReadAndTyping(tenantId, messageId).catch(() => undefined);
+    }
 
     await this.conversations.addMessage({
       tenantId,
@@ -137,7 +143,6 @@ export class WhatsappService {
       body: text,
     });
 
-    const { sessionId, history } = await this.loadSession(tenantId, phone);
     const resetCommand = isResetCommand(text);
     const isNewSession = history.length === 0;
     let welcomeBody = '';
@@ -381,6 +386,21 @@ export class WhatsappService {
           .eq('id', outgoingId);
       }
     }
+  }
+
+  private isClosingWithoutReply(text: string, history: SessionHistoryItem[]): boolean {
+    const folded = foldTr(String(text || '')).replace(/\s+/g, ' ').trim();
+    const hasQuestion = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(folded);
+    const hasBirthdayInfo = /(do[g\u011f]um|birthday)/i.test(folded);
+    const farewell = /(^|\s)(tesekkur|tesekkurler|sagol|sagolun|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak|kolay\s*gelsin)\b/i.test(folded);
+    if (!farewell || hasQuestion || hasBirthdayInfo) return false;
+
+    const lastAssistant = [...history]
+      .reverse()
+      .find((message) => message.role === 'assistant')?.content || '';
+    return /(rica\s*ederim|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak)/i.test(
+      foldTr(lastAssistant),
+    );
   }
 
   private async loadSession(
