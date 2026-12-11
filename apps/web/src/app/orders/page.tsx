@@ -312,7 +312,16 @@ function OrdersPageContent() {
 
   const handleEdit = async () => {
     if (!selected) return;
-    await fetch(`/api/orders-list/${tid}/${selected.id}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify(editForm) });
+    const payload = {
+      ...editForm,
+      payment_method: editForm.payment_method || selected.payment_method || 'cash_on_delivery',
+      items: editItems.filter((it) => it.product_name.trim() && Number(it.quantity) > 0),
+    };
+    const res = await fetch(`/api/orders-list/${tid}/${selected.id}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify(payload) });
+    if (!res.ok) {
+      alert('Sipariş güncellenemedi. Lütfen bilgileri kontrol edin.');
+      return;
+    }
     loadOrders();
     setSelected(null);
     setShowEdit(false);
@@ -346,6 +355,7 @@ function OrdersPageContent() {
       customer_city: selected?.customer_city || '', customer_address: selected?.customer_address || '',
       customer_company: selected?.customer_company || '', tax_office: selected?.tax_office || '',
       customer_identity: selected?.customer_identity || '', customer_note: selected?.customer_note || '',
+      payment_method: selected?.payment_method === 'cod' ? 'cash_on_delivery' : (selected?.payment_method || 'cash_on_delivery'),
     });
     setEditItems(items.length > 0 ? [...items] : [{ product_name: '', quantity: 1, unit: 'KG', unit_price: 0 }]);
     setShowEdit(true);
@@ -625,7 +635,20 @@ function OrdersPageContent() {
                         className="w-full px-2 py-1.5 border border-slate-200 dark:border-slate-600 rounded text-xs bg-white dark:bg-slate-900 text-gray-900 dark:text-white" />
                     </div>
                   ))}
-                  {/* Products readonly */}
+                  <div>
+                    <label className="text-xs font-bold text-slate-500 block mb-0.5">Ödeme Yöntemi</label>
+                    <select
+                      value={editForm.payment_method || 'cash_on_delivery'}
+                      onChange={(e) => setEditForm({ ...editForm, payment_method: e.target.value })}
+                      className="w-full px-2 py-1.5 border border-slate-200 dark:border-slate-600 rounded text-xs bg-white dark:bg-slate-900 text-gray-900 dark:text-white"
+                    >
+                      <option value="cash_on_delivery">Kapıda Nakit</option>
+                      <option value="kapida_kart">Kapıda Kart</option>
+                      <option value="iban">Havale / EFT</option>
+                      <option value="website">Web / Online</option>
+                    </select>
+                  </div>
+                  {/* Products */}
                   {editItems.length > 0 && (
                     <div>
                       <div className="flex items-center justify-between mb-1">
@@ -667,9 +690,8 @@ function OrdersPageContent() {
                                 <option value="TEPSI">TEPSI</option>
                                 <option value="PALET">PALET</option>
                               </select>
-                              <input type="number" min="0" value={item.unit_price}
-                                onChange={(e) => { const next = [...editItems]; next[i] = { ...next[i], unit_price: Number(e.target.value) || 0 }; setEditItems(next); }}
-                                className="w-[75px] px-1 py-1 border border-slate-200 dark:border-slate-600 rounded text-center text-[11px] bg-white dark:bg-slate-900"
+                              <input type="number" min="0" value={item.unit_price} readOnly title="Fiyat katalogdan sabittir"
+                                className="w-[75px] px-1 py-1 border border-slate-200 dark:border-slate-600 rounded text-center text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-500"
                               />
                               <span className="text-[10px] text-gray-400 shrink-0">
                                 {subtotal.toLocaleString('tr-TR')} TL

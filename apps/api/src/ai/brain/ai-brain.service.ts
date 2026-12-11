@@ -470,11 +470,18 @@ export class AiBrainService {
 
     // Step 8: Validate (Order Engine'den once!)
     // Odeme telefon kanaliyla ayni sekilde normalize edilir (KAPIDA_KART, CASH_ON_DELIVERY, IBAN...).
+    const paymentWordsInMessage = /(kap.?da|nakit|kart|kredi|havale|iban|eft|link|online|web|paytr|iyzico)/i.test(lastMessage);
     const parsedPaymentRaw = String(parsed.payment || '').trim();
+    const sessionPayment = String(sessionState.payment || '').trim();
+    const sessionPaymentReady = !!sessionPayment && !/^unknown$/i.test(sessionPayment);
+    // "Onaylıyorum/Tamam" turunda AI odeme alanini tekrar tahmin edip
+    // kapida_kart gibi kesin secimi cash_on_delivery'ye cevirebiliyor.
+    // Yeni bir odeme terimi yoksa oturumdaki kesin secim esas alinir.
     const paymentSourceRaw = String(
+      (!paymentWordsInMessage && sessionPaymentReady ? sessionPayment : '') ||
       sessionState.paymentRaw ||
       (parsedPaymentRaw && !/^unknown$/i.test(parsedPaymentRaw) ? parsedPaymentRaw : '') ||
-      sessionState.payment ||
+      sessionPayment ||
       '',
     ).trim();
     const paymentResolution = resolveTextPayment({
@@ -484,7 +491,6 @@ export class AiBrainService {
       settings: (settings || {}) as TextPaymentSettings,
     });
     const normalizedPayment = paymentResolution.method;
-    const paymentWordsInMessage = /(kap.?da|nakit|kart|kredi|havale|iban|eft|link|online|web|paytr|iyzico)/i.test(lastMessage);
     const paymentRawForState = paymentWordsInMessage && paymentResolution.status !== 'ready' ? lastMessage.trim() : undefined;
     const paymentGroupForState = paymentResolution.group;
     // AI bazen optional alanlari `null` dondurur; validator `undefined` bekler. Temizle.
@@ -593,6 +599,7 @@ export class AiBrainService {
     const farewell = !questionInMessage && !birthdayInMessage &&
       /^\s*(te[s\u015f]ekk[u\u00fc]r|tesekkur|kolay\s+gelsin|iyi\s+g[u\u00fc]nler|iyi\s+gunler|g[o\u00f6]r[u\u00fc][s\u015f][u\u00fc]r[u\u00fc]z|gorusuruz|ho[s\u015f][c\u00e7]a\s+kal|hosca\s+kal|kendinize\s+iyi\s+bak)\b/i.test(foldedLastMessage);
     const explicitGoodbye = /^\s*(iyi\s+g[u\u00fc]nler|iyi\s+gunler|g[o\u00f6]r[u\u00fc][s\u015f][u\u00fc]r[u\u00fc]z|gorusuruz|ho[s\u015f][c\u00e7]a\s+kal|hosca\s+kal|kendinize\s+iyi\s+bak)\b/i.test(foldedLastMessage);
+    const softClosing = /(^|\s)(yok|istemiyorum|gerek\s*yok|vazge[c\u00e7])\b/i.test(foldedLastMessage);
     const draftForClose = !sessionState.orderTargetId && !existingOrderId && !sessionState.pendingUpdate && !!(
       sessionState.products?.length ||
       sessionState.payment ||
@@ -609,14 +616,9 @@ export class AiBrainService {
       parsed.confirmed = false;
       parsed.reply = 'Rica ederim, kolay gelsin.';
     }
-    if (
-      !explicitGoodbye &&
-      draftForClose &&
-      (
-        parsed.conversationStage === 'GOODBYE' ||
-        /(iyi g\u00fcnler|iyi gunler|g\u00f6r\u00fc\u015f\u00fcr\u00fcz|hos\u00e7a kal|rica ederim|te\u015fekk\u00fcr)/i.test(parsed.reply || '')
-      )
-    ) {
+    // Yalnizca musteri mesajindaki kapanis niyetine bak. AI'nin nezaket
+    // cumlesindeki "tesekkur" ifadesi bu guard'i tetiklememeli.
+    if (!explicitGoodbye && draftForClose && softClosing) {
       parsed.confirmed = false;
       parsed.reply = 'Peki, sipari\u015finizi tamamlayal\u0131m m\u0131?';
     }

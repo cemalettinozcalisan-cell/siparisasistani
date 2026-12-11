@@ -49,17 +49,17 @@ export class ReplayController {
 
     const { data: order } = await this.supabase.db
       .from('orders')
-      .select('id, order_number, ai_transcript, ai_confidence, customer_note, created_at, tenant_id')
+      .select('id, order_number, channel, customer_phone, ai_transcript, ai_confidence, customer_note, created_at, tenant_id')
       .eq('id', orderId)
       .single();
 
     if (!order) return { error: 'Order not found' };
 
-    // Siparişe ait konuşma oturumu (order_id) → o oturumun transkripti.
-    // ÖNEMLİ: tenant'ın tüm loglarını DEĞİL, yalnızca bu siparişin oturumunu kullan.
+    // Siparise ait konusma oturumu (order_id) -> o oturumun transkripti.
+    // ONEMLI: tenant'in tum loglarini DEGIL, yalnizca bu siparisin oturumunu kullan.
     const { data: session } = await this.supabase.db
       .from('conversation_sessions')
-      .select('id')
+      .select('id, channel, phone, created_at, ended_at')
       .eq('order_id', orderId)
       .order('created_at', { ascending: false })
       .limit(1)
@@ -74,6 +74,87 @@ export class ReplayController {
       : { data: [] as any[] };
 
     const auditRows = (audits || []) as any[];
+    const channel = String((order as any).channel || session?.channel || '').toLowerCase();
+    const sessionPhone = String((session as any)?.phone || '').trim();
+    const sessionStart = (session as any)?.created_at ? String((session as any).created_at) : '';
+    const sessionEnd = (session as any)?.ended_at ? String((session as any).ended_at) : '';
+
+    // Panelde siparis sohbeti, kanalin gercek mesaj kaynagiyla ayni olmali.
+    let messages: { id: string; direction: string; body: string; created_at: string }[] = [];
+    if (channel === 'instagram' && sessionPhone) {
+      const { data: conv } = await this.supabase.db
+        .from('instagram_conversations')
+        .select('id')
+        .eq('tenant_id', (order as any).tenant_id)
+        .eq('instagram_user_id', sessionPhone)
+        .maybeSingle();
+      if (conv?.id) {
+        let query = this.supabase.db
+          .from('instagram_messages')
+          .select('id, direction, body, created_at')
+          .eq('tenant_id', (order as any).tenant_id)
+          .eq('conversation_id', conv.id)
+          .order('created_at', { ascending: true })
+          .limit(500);
+        if (sessionStart) query = query.gte('created_at', sessionStart);
+        if (sessionEnd) query = query.lte('created_at', sessionEnd);
+        const { data: rows } = await query;
+        messages = (rows || []).map((m: any) => ({
+          id: String(m.id || ''),
+          direction: String(m.direction || ''),
+          body: String(m.body || ''),
+          created_at: String(m.created_at || ''),
+        }));
+      }
+    } else if (channel === 'whatsapp' && sessionPhone) {
+      const { data: convs } = await this.supabase.db
+        .from('whatsapp_conversations')
+        .select('id')
+        .eq('tenant_id', (order as any).tenant_id)
+        .eq('phone', sessionPhone);
+      const convIds = (convs || []).map((c: any) => String(c.id || '')).filter(Boolean);
+      if (convIds.length) {
+        let query = this.supabase.db
+          .from('whatsapp_messages')
+          .select('id, direction, body, message, created_at')
+          .eq('tenant_id', (order as any).tenant_id)
+          .in('conversation_id', convIds)
+          .order('created_at', { ascending: true })
+          .limit(500);
+        if (sessionStart) query = query.gte('created_at', sessionStart);
+        if (sessionEnd) query = query.lte('created_at', sessionEnd);
+        const { data: rows } = await query;
+        messages = (rows || []).map((m: any) => ({
+          id: String(m.id || ''),
+          direction: String(m.direction || ''),
+          body: String(m.body || m.message || ''),
+          created_at: String(m.created_at || ''),
+        }));
+      }
+    }
+
+    // Telefon/SMS veya gercek mesaj bulunamazsa audit fallback.
+    if (messages.length === 0) {
+      messages = auditRows.flatMap((a: any) => {
+        const out: { id: string; direction: string; body: string; created_at: string }[] = [];
+        if (a.user_message) {
+          out.push({ id: `u-${a.created_at}`, direction: 'incoming', body: String(a.user_message), created_at: String(a.created_at || '') });
+        }
+        if (a.raw_response) {
+          let reply = String(a.raw_response);
+          try {
+            const parsed = JSON.parse(reply);
+            reply = String(parsed?.reply || '').trim();
+          } catch {
+            /* ham metin */
+          }
+          if (reply) {
+            out.push({ id: `a-${a.created_at}`, direction: 'outgoing', body: reply, created_at: String(a.created_at || '') });
+          }
+        }
+        return out;
+      });
+    }
 
     let transcript: { role: string; content: string; created_at?: string }[] = [];
     if (order.ai_transcript) {
@@ -82,18 +163,19 @@ export class ReplayController {
         return { role: role.trim().toLowerCase(), content: msg.join(':').trim() };
       });
     } else {
-      transcript = auditRows
-        .map((a: any) => {
-          if (a.user_message) return { role: 'customer', content: String(a.user_message), created_at: a.created_at };
-          if (a.raw_response) return { role: 'assistant', content: String(a.raw_response), created_at: a.created_at };
-          return null;
-        })
-        .filter(Boolean) as { role: string; content: string; created_at?: string }[];
+      transcript = messages.map((m) => ({
+        role: m.direction === 'incoming' ? 'customer' : 'assistant',
+        content: m.body,
+        created_at: m.created_at,
+      }));
     }
 
     return {
       order,
+      sessionId: session?.id,
+      channel,
       transcript,
+      messages,
       audits: auditRows,
     };
   }

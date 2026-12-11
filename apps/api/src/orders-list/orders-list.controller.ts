@@ -1,10 +1,12 @@
-import { Controller, Get, Patch, Delete, Param, Query, Body, Logger, UseGuards } from '@nestjs/common';
+import { Controller, Get, Patch, Delete, Param, Query, Body, Logger, UseGuards, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
 import { TimelineService } from '../timeline/timeline.service';
 import { TenantGuard } from '../auth/tenant.guard';
 import { Roles } from '../auth/roles.decorator';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { normalizeTrPhone } from '../common/phone';
+import { OrderEngineService } from '../order-engine/order-engine.service';
+import type { AiOrderInput, OrderChannel, PaymentMethod } from '@siparis/types';
 
 @UseGuards(TenantGuard)
 @Controller('orders-list')
@@ -14,6 +16,7 @@ export class OrdersListController {
     private readonly supabase: SupabaseService,
     private readonly eventBus: EventBusService,
     private readonly timeline: TimelineService,
+    private readonly orderEngine: OrderEngineService,
   ) {}
 
   @Roles('owner', 'manager', 'staff')
@@ -137,7 +140,71 @@ export class OrdersListController {
       return { id, ...body, _mock: true };
     }
 
+    const manualItems = Array.isArray(body.items)
+      ? (body.items as Record<string, unknown>[])
+      : null;
+    const manualPayment = String(body.payment_method || '').trim();
+    const engineHandled = !!manualItems || !!manualPayment;
+    if (engineHandled) {
+      const { data: current, error: currentError } = await this.supabase.db
+        .from('orders')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('id', id)
+        .maybeSingle();
+      if (currentError || !current) throw new BadRequestException('Sipariş bulunamadı.');
+
+      const { data: currentItems } = await this.supabase.db
+        .from('order_items')
+        .select('product_name, quantity, unit')
+        .eq('order_id', id);
+
+      const rawItems = manualItems ?? (currentItems || []).map((it: Record<string, unknown>) => ({
+        product_name: it.product_name,
+        quantity: it.quantity,
+        unit: it.unit,
+      }));
+      const products = rawItems
+        .map((it) => ({
+          product_name: String(it.product_name || '').trim(),
+          quantity: Number(it.quantity) || 0,
+          unit: String(it.unit || 'KG'),
+        }))
+        .filter((it) => it.product_name && it.quantity > 0);
+      if (!products.length) throw new BadRequestException('En az bir geçerli ürün kalemi gerekli.');
+
+      const order = current as Record<string, unknown>;
+      const customer = {
+        name: String(body.customer_name ?? order.customer_name ?? '').trim(),
+        phone: String(body.customer_phone ?? order.customer_phone ?? '').trim(),
+        address: String(body.customer_address ?? order.customer_address ?? '').trim(),
+        city: String(body.customer_city ?? order.customer_city ?? '').trim(),
+        district: String(body.customer_district ?? order.customer_district ?? '').trim(),
+      };
+      const payment = (manualPayment || String(order.payment_method || 'cash_on_delivery')) as PaymentMethod;
+      const input: AiOrderInput = {
+        customer,
+        products,
+        payment,
+        confirmed: true,
+        confidence: Number(order.ai_confidence) || 100,
+        channel: (String(order.channel || 'manual') as OrderChannel),
+        source: (order.source as AiOrderInput['source']) || 'PANEL',
+        notes: typeof body.customer_note === 'string' ? body.customer_note : undefined,
+      };
+      try {
+        await this.orderEngine.updateOrder(id, input, tenantId);
+      } catch (e) {
+        const message = (e as Error).message;
+        if (message === 'ORDER_NOT_UPDATABLE') throw new BadRequestException('Kargoya verilmiş/teslim edilmiş sipariş düzenlenemez.');
+        if (message === 'ORDER_NOT_FOUND') throw new BadRequestException('Sipariş bulunamadı.');
+        throw new BadRequestException(message || 'Sipariş güncellenemedi.');
+      }
+    }
+
     for (const [key, value] of Object.entries(body)) {
+      if (key === 'items') continue;
+      if (engineHandled && (key === 'payment_method' || key === 'customer_note')) continue;
       if (key.startsWith('customer_')) {
         const dbKey = key === 'customer_name' ? 'name' : key === 'customer_phone' ? 'phone' : key === 'customer_city' ? 'city' : key === 'customer_address' ? 'address' : key === 'customer_company' ? 'company_name' : key === 'customer_identity' ? 'identity_number' : key === 'customer_birthday' ? 'birth_date' : key.replace('customer_', '');
         if (value !== undefined && value !== '') customerFields[dbKey] = key === 'customer_phone' ? normalizeTrPhone(String(value)) : value;
@@ -145,6 +212,10 @@ export class OrdersListController {
       } else {
         orderFields[key] = value;
       }
+    }
+
+    if (manualPayment) {
+      orderFields.payment_status = /iban|havale|eft/i.test(manualPayment) ? 'awaiting_dekont' : 'waiting';
     }
 
     // Update customer record if fields exist
@@ -166,15 +237,27 @@ export class OrdersListController {
       } catch (e) { this.logger.error('Failed to update customer fields during order edit', e); }
     }
 
-    // Update order record
-    const { data, error } = await this.supabase.db
-      .from('orders')
-      .update(orderFields)
-      .eq('tenant_id', tenantId)
-      .eq('id', id)
-      .select()
-      .single();
-    if (error) throw new Error(error.message);
+    // Update order record (items/payment engine tarafından işlendiyse boş update yapma)
+    let data: Record<string, unknown> | null = null;
+    if (Object.keys(orderFields).length > 0) {
+      const { data: updated, error } = await this.supabase.db
+        .from('orders')
+        .update(orderFields)
+        .eq('tenant_id', tenantId)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      data = updated as Record<string, unknown> | null;
+    } else {
+      const { data: current } = await this.supabase.db
+        .from('orders')
+        .select()
+        .eq('tenant_id', tenantId)
+        .eq('id', id)
+        .single();
+      data = current as Record<string, unknown> | null;
+    }
     if (data) {
       const changedFields = Object.keys(body).filter((k) => k !== 'tenant_id' && k !== 'id');
       this.eventBus.emit(

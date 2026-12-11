@@ -112,10 +112,17 @@ export class ConversationsService {
       // WhatsApp konuşmaları oturumlardan (conversation_sessions) gelir.
       // Eski `wa-<conversationId>` grupları kaldırıldı: mükerrer ve mock detay dönüyordu.
 
-      // Instagram conversations
+      // Instagram conversations: aynı IGSID için oturum kaydı varsa
+      // ayrıca "ig-<conversationId>" hayalet kaydı üretme.
+      const instagramSessionPhones = new Set(
+        (sessions.data || [])
+          .filter((s: any) => String(s.channel || '').toLowerCase() === 'instagram')
+          .map((s: any) => String(s.phone || '')),
+      );
       for (const ig of instagramConvs.data || []) {
         const key = `ig-${ig.id}-${ig.created_at}`;
         if (seen.has(key)) continue;
+        if (instagramSessionPhones.has(String((ig as any).instagram_user_id || ''))) continue;
         seen.add(key);
 
         results.push({

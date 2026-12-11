@@ -35,6 +35,17 @@ function parseSummary(raw: unknown) {
   try { return typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return null; }
 }
 
+function assistantText(raw?: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = JSON.parse(text);
+    return String(parsed?.reply || '').trim();
+  } catch {
+    return text;
+  }
+}
+
 const CHANNEL_CONFIG = [
   { key: 'voice', type: 'call', label: 'Telefon', icon: PhoneCall, gradient: 'from-blue-500 to-blue-600', borderLeft: 'border-l-blue-500', shadow: 'shadow-blue-500/20', badgeBg: 'bg-blue-500' },
   { key: 'whatsapp', type: 'whatsapp', label: 'WhatsApp', icon: WhatsAppIcon, gradient: 'from-emerald-400 to-emerald-600', borderLeft: 'border-l-emerald-500', shadow: 'shadow-emerald-500/20', badgeBg: 'bg-emerald-500' },
@@ -44,7 +55,7 @@ const CHANNEL_CONFIG = [
 
 const SENTIMENT_CONFIG: Record<string, { icon: typeof Heart; label: string; bg: string; text: string }> = {
   HAPPY: { icon: Heart, label: 'Memnun', bg: 'bg-emerald-500', text: 'text-white' },
-  NEUTRAL: { icon: Heart, label: 'Nötr', bg: 'bg-slate-400', text: 'text-white' },
+  NEUTRAL: { icon: Heart, label: 'Normal', bg: 'bg-slate-400', text: 'text-white' },
   UNHAPPY: { icon: AlertTriangle, label: 'Memnuniyetsiz', bg: 'bg-amber-500', text: 'text-white' },
   ANGRY: { icon: AlertTriangle, label: 'Riskli', bg: 'bg-rose-500', text: 'text-white' },
 };
@@ -165,7 +176,7 @@ function TranscriptView({ transcript, channel, whatsappMessages }: { transcript?
   if (channel === 'WHATSAPP') {
     const messages = whatsappMessages && whatsappMessages.length > 0
       ? whatsappMessages.map(m => ({ role: m.direction === 'outgoing' ? 'ai' : 'customer', content: m.body, time: m.createdAt }))
-      : (transcript || []).map(t => ({ role: t.raw_response ? 'ai' : 'customer', content: t.raw_response || t.user_message, time: t.created_at }));
+      : (transcript || []).map(t => ({ role: t.raw_response ? 'ai' : 'customer', content: assistantText(t.raw_response) || t.user_message, time: t.created_at }));
 
     return (
       <div className="rounded-xl p-4 space-y-2 max-h-96 overflow-y-auto" style={{ backgroundColor: '#efeae2' }}>
@@ -186,7 +197,7 @@ function TranscriptView({ transcript, channel, whatsappMessages }: { transcript?
 
   /* Instagram */
   if (channel === 'INSTAGRAM') {
-    const messages = (transcript || []).map(t => ({ role: t.raw_response ? 'ai' : 'customer', content: t.raw_response || t.user_message, time: t.created_at }));
+    const messages = (transcript || []).map(t => ({ role: t.raw_response ? 'ai' : 'customer', content: assistantText(t.raw_response) || t.user_message, time: t.created_at }));
     return (
       <div className="bg-white dark:bg-slate-850 rounded-xl p-4 space-y-3 max-h-96 overflow-y-auto">
         {messages.length === 0 ? <p className="text-xs text-slate-400 text-center py-4">Konuşma metni bulunamadı</p> : messages.map((m, i) => (
@@ -212,7 +223,7 @@ function TranscriptView({ transcript, channel, whatsappMessages }: { transcript?
 
   /* SMS */
   if (channel === 'SMS') {
-    const messages = (transcript || []).map(t => ({ role: t.raw_response ? 'ai' : 'customer', content: t.raw_response || t.user_message, time: t.created_at }));
+    const messages = (transcript || []).map(t => ({ role: t.raw_response ? 'ai' : 'customer', content: assistantText(t.raw_response) || t.user_message, time: t.created_at }));
     return (
       <div className="bg-slate-50 dark:bg-slate-900 rounded-xl p-4 space-y-3 max-h-96 overflow-y-auto">
         {messages.length === 0 ? <p className="text-xs text-slate-400 text-center py-4">Konuşma metni bulunamadı</p> : messages.map((m, i) => (
@@ -230,7 +241,7 @@ function TranscriptView({ transcript, channel, whatsappMessages }: { transcript?
   /* VOICE / Telefon — timestamp dialogları */
   const messages = (transcript || []).map((t, i) => ({
     role: t.raw_response ? 'assistant' : 'customer',
-    content: t.raw_response || t.user_message,
+    content: assistantText(t.raw_response) || t.user_message,
     time: t.created_at,
     index: i,
   }));

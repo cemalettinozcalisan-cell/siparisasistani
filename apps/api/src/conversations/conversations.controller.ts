@@ -120,6 +120,8 @@ export class ConversationsController {
         .order('created_at', { ascending: true })
         .limit(50);
 
+      const sessionChannel = (session as any).channel;
+
       // Build transcript from session.messages when no audit logs exist (seed/test data)
       let transcript = audits || [];
       let sessionMessages = (session as any).messages as
@@ -145,7 +147,43 @@ export class ConversationsController {
       }
 
       // WhatsApp: gerçek mesaj tablosunu kullan; audit yalnızca fallback.
-      const sessionChannel = (session as any).channel;
+      // Instagram: oturumun IGSID'si üzerinden gerçek DM tablosunu kullan.
+      if (sessionChannel === 'instagram') {
+        const igUserId = String((session as any).phone || '').trim();
+        if (igUserId) {
+          const { data: igConv } = await this.supabase.db
+            .from('instagram_conversations')
+            .select('id')
+            .eq('tenant_id', tenantId)
+            .eq('instagram_user_id', igUserId)
+            .maybeSingle();
+          if (igConv?.id) {
+            const sessionStart = String((session as any).created_at || '');
+            const sessionEnd = String((session as any).ended_at || new Date().toISOString());
+            let query = this.supabase.db
+              .from('instagram_messages')
+              .select('id, direction, body, created_at')
+              .eq('tenant_id', tenantId)
+              .eq('conversation_id', igConv.id)
+              .order('created_at', { ascending: true })
+              .limit(500);
+            if (sessionStart) query = query.gte('created_at', sessionStart);
+            if (sessionEnd) query = query.lte('created_at', sessionEnd);
+            const { data: actualMessages } = await query;
+            if (actualMessages?.length) {
+              transcript = actualMessages.map((m: any) => ({
+                id: m.id,
+                user_message: m.direction === 'incoming' ? String(m.body || '') : '',
+                raw_response: m.direction === 'outgoing' ? String(m.body || '') : null,
+                confidence: 0,
+                parsed_json: null,
+                created_at: m.created_at,
+              }));
+            }
+          }
+        }
+      }
+
       let waMessages: any[] = [];
       if (sessionChannel === 'whatsapp') {
         const sessionPhone = String((session as any).phone || '').trim();

@@ -27,6 +27,7 @@ export function ChatHistoryDrawer({
   onClose: () => void;
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
 
@@ -34,32 +35,48 @@ export function ChatHistoryDrawer({
     const load = async () => {
       try {
         const tid = getTenantId();
-        // Load AI audit logs for this order
+        // Kanal bazl gerçek mesaj kaynağı; audit yalnızca fallback.
         const res = await fetch(`/api/replay/conversation/${orderId}`);
         const data = await res.json();
         const audits = (data.audits || []) as Record<string, unknown>[];
+        const channelMessages = (data.messages || []) as Record<string, unknown>[];
+        setSessionId(data.sessionId ? String(data.sessionId) : null);
 
         const chat: ChatMessage[] = [];
-
-        // Tek kaynak: audit logları (calls sayfasıyla aynı). transcript dizisi de aynı kaynaktan
-        // üretildiği için ayrıca eklenirse satırlar çift görünür — ekleme.
-
-        // Add audit log messages
-        for (const a of audits) {
-          const userMsg = a.user_message as string;
-          const rawResp = a.raw_response as string;
-          const createdAt = a.created_at as string;
-          if (userMsg) {
-            chat.push({ id: `a-${chat.length}`, role: 'customer', content: userMsg, timestamp: createdAt, confidence: a.confidence as number });
+        if (Array.isArray(channelMessages) && channelMessages.length > 0) {
+          for (const m of channelMessages) {
+            const body = String(m.body || '').trim();
+            if (!body) continue;
+            chat.push({
+              id: String(m.id || `m-${chat.length}`),
+              role: String(m.direction || '') === 'incoming' ? 'customer' : 'ai',
+              content: body,
+              timestamp: String(m.created_at || ''),
+            });
           }
-          if (rawResp) {
-            let reply = rawResp;
-            try { const j = JSON.parse(rawResp); reply = String(j.reply || rawResp); } catch {}
-            chat.push({ id: `a-${chat.length}`, role: 'ai', content: reply, timestamp: createdAt, confidence: a.confidence as number });
+        } else {
+          for (const a of audits) {
+            const userMsg = String(a.user_message || '').trim();
+            const rawResp = String(a.raw_response || '').trim();
+            const createdAt = String(a.created_at || '');
+            if (userMsg) {
+              chat.push({ id: `a-${chat.length}`, role: 'customer', content: userMsg, timestamp: createdAt, confidence: a.confidence as number });
+            }
+            if (rawResp) {
+              let reply = rawResp;
+              try {
+                const parsed = JSON.parse(rawResp);
+                reply = String(parsed?.reply || '').trim();
+              } catch {
+                reply = rawResp;
+              }
+              // JSON parse edildi ama reply boşsa ham JSON'u gösterme.
+              if (!reply || reply.startsWith('{')) continue;
+              chat.push({ id: `a-${chat.length}`, role: 'ai', content: reply, timestamp: createdAt, confidence: a.confidence as number });
+            }
           }
         }
 
-        // Sort by timestamp
         chat.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
         setMessages(chat);
       } catch {}
@@ -130,7 +147,10 @@ export function ChatHistoryDrawer({
             <button
               onClick={() => {
                 onClose();
-                router.push(`/calls?search=${encodeURIComponent(orderNumber)}`);
+                const target = sessionId
+                  ? `/calls?session=${encodeURIComponent(sessionId)}`
+                  : `/calls?search=${encodeURIComponent(orderNumber)}`;
+                router.push(target);
               }}
               className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-indigo-500 to-violet-600 hover:from-indigo-600 hover:to-violet-700 text-white rounded-xl text-sm font-semibold transition-all shadow-md"
             >
