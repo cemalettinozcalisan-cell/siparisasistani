@@ -672,10 +672,11 @@ export class AiBrainService {
     // Kargo/toplamı yalnızca özet/onay/sipariş sonucu veya açık fiyat sorusunda göster.
     // Ürün ekleme ve adres sorularında her cevaba kargo/toplam ekleme.
     try {
-      const asksPrice = /(fiyat|tutar|toplam|ne kadar|kaç para|kac para)/i.test(lastMessage);
+      const asksPrice = /(fiyat|tutar|toplam|ne kadar|ka\u00e7 para|kac para)/i.test(lastMessage) &&
+        !/(indirim|s[u\u00fc]rpriz|hediye)/i.test(lastMessage);
       const isSummaryReply =
         /(sipari\u015f \u00f6zeti|sipari\u015finizi onayl\u0131yor musunuz|sipari\u015fi onayl\u0131yor musunuz|ben do\u011fru anlad\u0131ysam sipari\u015finizi olu\u015ftur|sipari\u015finizi olu\u015fturuyorum|onayl\u0131yor musunuz)/i.test(parsed.reply || '');
-      const showPricing = !missingAddress.length && !nameMissing && (parsed.confirmed || asksPrice || isSummaryReply);
+      const showPricing = !orderContextId && !missingAddress.length && !nameMissing && (parsed.confirmed || asksPrice || isSummaryReply);
       if (!showPricing) {
         parsed.reply = this.stripPricingSummary(parsed.reply);
       } else {
@@ -2438,7 +2439,7 @@ export class AiBrainService {
 
     const birthdayThanks = /(kutlu olsun|kaydettim)/i.test(assistantFolded);
     const askedBirthday = !birthdayThanks &&
-      /(do[g\u011f]um|birthday)/i.test(lastAssistant) &&
+      /(do[g\u011f]um|birthday|ozel\s+gununuzde)/i.test(assistantFolded) &&
       /(g[u\u00fc]n|tarih|indirim|s[u\u00fc]rpriz)/i.test(lastAssistant);
     const dateConfirmation = !!findBirthday(lastAssistant) &&
       /(dogru|teyit)/i.test(assistantFolded) &&
