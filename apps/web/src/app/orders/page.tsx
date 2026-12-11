@@ -573,7 +573,7 @@ function OrdersPageContent() {
                               </div>
                               <div className="border-t pt-1 flex justify-between font-bold text-xs">
                                 <span>Toplam</span>
-                                <span className="text-gray-900 dark:text-white">{(Number(selected.total_price) + fee).toLocaleString('tr-TR')} TL</span>
+                                <span className="text-gray-900 dark:text-white">{(Number(selected.total_price) > 0 ? Number(selected.total_price) : items.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unit_price) || 0), 0) + fee).toLocaleString('tr-TR')} TL</span>
                               </div>
                             </>
                           );

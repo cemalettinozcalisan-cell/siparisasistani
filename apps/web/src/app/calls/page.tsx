@@ -46,6 +46,23 @@ function assistantText(raw?: string): string {
   }
 }
 
+function productText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const p = value as Record<string, unknown>;
+  const name = String(p.product_name || p.name || '').trim();
+  const qty = Number(p.quantity || 0);
+  const unit = String(p.unit || '').trim();
+  return [qty > 0 ? qty : '', unit, name].filter(Boolean).join(' ').trim();
+}
+
+function reasoningText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const p = value as Record<string, unknown>;
+  return String(p.reasoning_summary || p.reasoningSummary || p.shortSummary || p.summary || p.reasoning || '').trim();
+}
+
 const CHANNEL_CONFIG = [
   { key: 'voice', type: 'call', label: 'Telefon', icon: PhoneCall, gradient: 'from-blue-500 to-blue-600', borderLeft: 'border-l-blue-500', shadow: 'shadow-blue-500/20', badgeBg: 'bg-blue-500' },
   { key: 'whatsapp', type: 'whatsapp', label: 'WhatsApp', icon: WhatsAppIcon, gradient: 'from-emerald-400 to-emerald-600', borderLeft: 'border-l-emerald-500', shadow: 'shadow-emerald-500/20', badgeBg: 'bg-emerald-500' },
@@ -481,7 +498,7 @@ function CallsContent() {
                                 const items = Array.isArray((summary as any)?.items) ? ((summary as any).items as Array<Record<string, unknown>>) : [];
                                 const list = items.length
                                   ? items.map((it) => `${it.quantity} ${it.unit || ''} ${it.product_name}${Number(it.unit_price) === 0 ? ' (ücretsiz / kampanya)' : ''}`.trim())
-                                  : (Array.isArray((summary as any)?.products) ? ((summary as any).products as string[]) : []);
+                                  : (Array.isArray((summary as any)?.products) ? ((summary as any).products as unknown[]).map(productText).filter(Boolean) : []);
                                 if (!list.length) return null;
                                 return (
                                   <div className="bg-white dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 rounded-xl p-3 hover:shadow-sm transition-shadow">
@@ -543,13 +560,14 @@ function CallsContent() {
                                 (detail?.transcript || []).map((t) => (t as any).parsed_json || (t as any).reasoning_summary).find(Boolean) ||
                                 (summary?.ai_errors && summary.ai_errors.length > 0 ? `Görüşme sırasında ${summary.ai_errors.length} hata tespit edildi; sipariş tamamlanamadığı için müşteri insan desteğine yönlendirildi.` : null) ||
                                 (summary?.needs_human ? 'Müşterinin talebi AI kuralları içinde tamamlanamadığı için insan müdahalesi gerekiyordu.' : null);
-                              if (!reasoning) return null;
+                              const readableReasoning = reasoningText(reasoning);
+                              if (!readableReasoning) return null;
                               return (
                                 <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5">
                                   <p className="text-xs text-slate-700 dark:text-slate-200 font-bold flex items-center gap-1.5 mb-1">
                                     <Bot size={12} className="text-violet-500" /> AI Karar Mantığı
                                   </p>
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{String(reasoning)}</p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{readableReasoning}</p>
                                 </div>
                               );
                             })()}

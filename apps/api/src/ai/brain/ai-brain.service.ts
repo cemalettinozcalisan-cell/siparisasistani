@@ -552,7 +552,16 @@ export class AiBrainService {
     const aiWantsFinal = /(siparişiniz oluşturuldu|siparişinizi oluşturuyorum|onayınızla siparişinizi oluşturuyorum|son bir kez|onaylıyor musunuz|onaylıyorsanız siparişinizi oluşturuyorum)/i.test(
       parsed.reply || '',
     );
-    if (userWantsFinal) parsed.confirmed = true;
+    // Sipariş sonrası "2 kg -> 3 kg" gibi değişiklikte AI bazen
+    // order_action=update döndürmüyor. Fiyat/özet sonrası "tamam" cevabı
+    // mevcut siparişi güncelleme onayı sayılır; orderDiffers gerçek farkı doğrular.
+    const postOrderUpdateCandidate =
+      !!orderContextId &&
+      !wantsNew &&
+      !negativeConfirmation &&
+      /(onay|kabul|evet|tamam|olur|peki)/i.test(lastMessage) &&
+      /(toplam|sipari\u015f \u00f6zeti|siparis ozeti|kg|kilo|adet)/i.test(lastAssistantText);
+    if (userWantsFinal || postOrderUpdateCandidate) parsed.confirmed = true;
     else parsed.confirmed = false;
     const finalIntent = parsed.confirmed || aiWantsFinal || userWantsFinal;
 
@@ -2438,8 +2447,9 @@ export class AiBrainService {
     const affirmative = !negative && /(evet|tamam|dogru|onay|kabul|olur|peki)/i.test(folded);
     const discountAsked = /(indirim|s[u\u00fc]rpriz|hediye)/i.test(folded);
 
+    const askBirthdayReply = 'Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Do\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131r m\u0131s\u0131n\u0131z?';
     const discountReply: BrainOutput = {
-      reply: 'Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Do\u011fum g\u00fcn\u00fcn\u00fcz kutlu olsun; bir sonraki sipari\u015finizde bu indirimden yararlanabilirsiniz.',
+      reply: askBirthdayReply,
       confidence: 100,
       orderCreated: false,
       sessionId,
@@ -2454,8 +2464,8 @@ export class AiBrainService {
     const congratulationReply = (name?: string) =>
       `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.\n${savedReply}`;
 
-    if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks)) {
-      return discountReply;
+    if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks) && !findBirthdayIntent(lastMessage)) {
+      return { ...discountReply, reply: askBirthdayReply };
     }
 
     // "2 Aralık 1962, doğru mudur?" sorusuna "Evet" cevabı: tarihi asistan
@@ -2510,7 +2520,7 @@ export class AiBrainService {
     if (affirmative) {
       return {
         ...discountReply,
-        reply: 'Do\u011fum g\u00fcn\u00fcn\u00fcz kutlu olsun! Do\u011fum tarihinizi g\u00fcn-ay-y\u0131l olarak payla\u015fabilir misiniz?',
+        reply: askBirthdayReply,
       };
     }
     return null;
