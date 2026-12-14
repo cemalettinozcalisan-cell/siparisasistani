@@ -76,6 +76,9 @@ interface BrainSessionState {
   orderTargetId?: string | null;
   freeShippingUpsellSuggested?: boolean;
   freeShippingUpsellDeclined?: boolean;
+  upsellAcceptedProduct?: string;
+  upsellAcceptedQuantity?: number;
+  upsellAcceptedUnit?: string;
   productInfoFallbackAsked?: boolean;
   birthdayDiscountRequested?: boolean;
 }
@@ -236,6 +239,9 @@ export class AiBrainService {
       sessionState.district = undefined;
       sessionState.freeShippingUpsellSuggested = false;
       sessionState.freeShippingUpsellDeclined = false;
+      sessionState.upsellAcceptedProduct = undefined;
+      sessionState.upsellAcceptedQuantity = undefined;
+      sessionState.upsellAcceptedUnit = undefined;
       sessionState.birthdayDiscountRequested = false;
       await this.patchSessionState(sessionId, {
         orderTargetId: null,
@@ -250,6 +256,9 @@ export class AiBrainService {
         district: '',
         freeShippingUpsellSuggested: false,
         freeShippingUpsellDeclined: false,
+        upsellAcceptedProduct: undefined,
+        upsellAcceptedQuantity: undefined,
+        upsellAcceptedUnit: undefined,
         birthdayDiscountRequested: false,
       });
     } else if (updateRequest) {
@@ -523,7 +532,7 @@ export class AiBrainService {
     const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || sessionState.city || '').trim();
     const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || sessionState.district || '').trim();
     const companyName = String(rawCustomer.company_name || sessionState.companyName || '').trim();
-    const effectiveProducts = ((parsed.products && parsed.products.length > 0)
+    const rawEffectiveProducts = ((parsed.products && parsed.products.length > 0)
       ? parsed.products
       : (sessionState.products || []))
       .map((p) => ({
@@ -531,6 +540,28 @@ export class AiBrainService {
         quantity: Number(p.quantity) || 0,
         unit: p.unit,
       }));
+    const quantityMatch = foldTr(lastMessage).match(
+      /(?:^|\s)(\d+(?:[.,]\d+)?)\s*(kg|kilo|kilogram|adet|tane|olsun|yapalim|yap)(?:\s|$)/i,
+    );
+    const explicitQuantity = quantityMatch ? Number(String(quantityMatch[1]).replace(',', '.')) : undefined;
+    const lockedQuantity = Number(sessionState.upsellAcceptedQuantity || 0);
+    const lockedProduct = String(sessionState.upsellAcceptedProduct || '').toLocaleLowerCase('tr-TR');
+    let effectiveProducts = rawEffectiveProducts;
+    let upsellLockCleared = false;
+    if (lockedQuantity > 0) {
+      const matchesLockedProduct = (p: { product_name: string }) =>
+        !lockedProduct || p.product_name.toLocaleLowerCase('tr-TR') === lockedProduct;
+      if (explicitQuantity !== undefined && explicitQuantity !== lockedQuantity) {
+        effectiveProducts = rawEffectiveProducts.map((p) =>
+          matchesLockedProduct(p) ? { ...p, quantity: explicitQuantity } : p,
+        );
+        upsellLockCleared = true;
+      } else {
+        effectiveProducts = rawEffectiveProducts.map((p) =>
+          matchesLockedProduct(p) ? { ...p, quantity: lockedQuantity } : p,
+        );
+      }
+    }
     const effectiveName = String(rawCustomer.name || sessionState.customerName || '').trim();
     const effectivePhone = String(rawCustomer.phone || input.phone || sessionState.phone || '').trim();
     const effectiveCustomer = {
@@ -613,7 +644,19 @@ export class AiBrainService {
         ...(paymentRawForState ? { paymentRaw: paymentRawForState } : {}),
         ...(paymentGroupForState ? { paymentGroup: paymentGroupForState } : {}),
         ...(effectiveProducts.length ? { products: effectiveProducts } : {}),
+        ...(upsellLockCleared ? {
+          upsellAcceptedProduct: undefined,
+          upsellAcceptedQuantity: undefined,
+          upsellAcceptedUnit: undefined,
+          freeShippingUpsellDeclined: true,
+        } : {}),
       });
+      if (upsellLockCleared) {
+        sessionState.upsellAcceptedProduct = undefined;
+        sessionState.upsellAcceptedQuantity = undefined;
+        sessionState.upsellAcceptedUnit = undefined;
+        sessionState.freeShippingUpsellDeclined = true;
+      }
     }
 
     const missingAddress = missingAddressParts(address, city, district, {
@@ -1359,7 +1402,14 @@ export class AiBrainService {
       .from('conversation_sessions')
       .update({ order_id: orderId })
       .eq('id', sessionId);
-    await this.patchSessionState(sessionId, { orderTargetId: orderId, pendingUpdate: false });
+    await this.patchSessionState(sessionId, {
+      orderTargetId: orderId,
+      pendingUpdate: false,
+      upsellAcceptedProduct: undefined,
+      upsellAcceptedQuantity: undefined,
+      upsellAcceptedUnit: undefined,
+      freeShippingUpsellSuggested: false,
+    });
     // Siparis olustu/guncellendi: bu oturumun eski takip hatirlatmalarini temizle.
     await this.supabase.db.from('follow_up_reminders').delete().eq('session_id', sessionId);
   }
@@ -1959,7 +2009,7 @@ export class AiBrainService {
     const lastMessage = input.messages[input.messages.length - 1]?.content || '';
     if ((input.channel !== 'instagram' && input.channel !== 'whatsapp') || !reply || confirmed) return reply;
     if (/(fiyat|ne\s*kadar|i\u00e7erik|icerik|saklama|saklan)/i.test(lastMessage)) return reply;
-    if (sessionState.freeShippingUpsellSuggested || sessionState.freeShippingUpsellDeclined || sessionState.orderTargetId) return reply;
+    if (sessionState.freeShippingUpsellSuggested || sessionState.freeShippingUpsellDeclined || sessionState.upsellAcceptedQuantity || sessionState.orderTargetId) return reply;
     if (!settings || settings.cargo_free_enabled !== true) return reply;
 
     const type = String(settings.cargo_free_type || 'amount');
@@ -2044,9 +2094,15 @@ export class AiBrainService {
       await this.patchSessionState(sessionId, {
         freeShippingUpsellSuggested: false,
         freeShippingUpsellDeclined: true,
+        upsellAcceptedProduct: undefined,
+        upsellAcceptedQuantity: undefined,
+        upsellAcceptedUnit: undefined,
       });
       sessionState.freeShippingUpsellSuggested = false;
       sessionState.freeShippingUpsellDeclined = true;
+      sessionState.upsellAcceptedProduct = undefined;
+      sessionState.upsellAcceptedQuantity = undefined;
+      sessionState.upsellAcceptedUnit = undefined;
       const current = products[0];
       const unit = String(current.unit || '').toLowerCase() === 'kg' ? 'kg' : 'adet';
       return {
@@ -2067,14 +2123,21 @@ export class AiBrainService {
     if (otherQuantity && Number(String(otherQuantity[1]).replace(',', '.')) !== threshold) return null;
 
     const updatedProducts = products.map((item, index) => index === 0 ? { ...item, quantity: threshold } : item);
+    const acceptedProduct = updatedProducts[0];
     await this.patchSessionState(sessionId, {
       products: updatedProducts,
       freeShippingUpsellSuggested: false,
       freeShippingUpsellDeclined: false,
+      upsellAcceptedProduct: acceptedProduct.product_name,
+      upsellAcceptedQuantity: threshold,
+      upsellAcceptedUnit: acceptedProduct.unit,
     });
     sessionState.products = updatedProducts;
     sessionState.freeShippingUpsellSuggested = false;
     sessionState.freeShippingUpsellDeclined = false;
+    sessionState.upsellAcceptedProduct = acceptedProduct.product_name;
+    sessionState.upsellAcceptedQuantity = threshold;
+    sessionState.upsellAcceptedUnit = acceptedProduct.unit;
 
     let summary = '';
     try {
