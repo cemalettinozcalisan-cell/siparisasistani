@@ -314,6 +314,15 @@ export class AiBrainService {
     );
     if (cancelReply) return cancelReply;
 
+    const postOrderAckReply = await this.maybeHandlePostOrderShortAck(
+      input,
+      lastMessage,
+      sessionId,
+      orderContextId,
+      duplicateWarning,
+    );
+    if (postOrderAckReply) return postOrderAckReply;
+
     const closingReply = await this.maybeHandleTextClosing(input, lastMessage, sessionId, duplicateWarning);
     if (closingReply) return closingReply;
 
@@ -632,6 +641,7 @@ export class AiBrainService {
       parsed.reply = 'Peki, sipari\u015finizi tamamlayal\u0131m m\u0131?';
     }
     parsed.reply = this.stripBirthdayQuestion(parsed.reply, lastMessage);
+    parsed.reply = this.stripRepeatedOrderCreated(parsed.reply, existingOrderNumber, lastMessage);
     if (!parsed.reply) {
       parsed.reply = closingMessage
         ? 'Rica ederim, size iyi g\u00fcnler dilerim.'
@@ -1701,6 +1711,24 @@ export class AiBrainService {
     return cleaned;
   }
 
+  /** Sipariş sonrası kısa/kargo mesajlarında "Siparişiniz oluşturuldu" tekrarını engeller. */
+  private stripRepeatedOrderCreated(
+    reply: string | undefined,
+    orderNumber: string | undefined,
+    lastMessage: string,
+  ): string {
+    const text = String(reply || '');
+    if (!orderNumber) return text;
+    if (!/(kargo|teslimat|gonderi|bugun|tamam|tesekkur)/i.test(foldTr(lastMessage))) return text;
+    const cleaned = text
+      .replace(/[^.!?\n]*sipari[s\u015f]iniz\s+olu[s\u015f]turuldu[^.!?\n]*[.!?]?/gi, '')
+      .replace(new RegExp(`#?\\s*${orderNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi'), '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return cleaned || text;
+  }
+
   private stripPricingSummary(reply: string | undefined): string {
     return String(reply || '')
       .replace(/G(?:u|\u00fc)ncel\s+sipari[s\u015f]\s+toplam[^.!?\n]*[.!?]?/gi, '')
@@ -1831,6 +1859,42 @@ export class AiBrainService {
    * zaten vedalasmaysa bos cevap doner; boylece "Hakan Bey" gibi yarim
    * hitap mesajlari tekrar gonderilmez.
    */
+  /**
+   * Sipariş sonrası "tamam/peki" gibi kısa onaylarda AI'nın sipariş
+   * oluşturma veya doğum günü sorusunu yeniden üretmesini engeller.
+   */
+  private async maybeHandlePostOrderShortAck(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    orderContextId?: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone' || !orderContextId) return null;
+    const folded = foldTr(lastMessage).replace(/[.!?]+$/g, '').trim();
+    if (!/^(tamam|tamamdir|peki|oldu|anladim|anladim|tesekkur|tesekkurler)$/.test(folded)) return null;
+
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const assistantFolded = foldTr(lastAssistant);
+    const asksForField = /(ad[i]?n[i]?z|adres|telefon|odeme|nakit|kredi\s*kart|havale|onayl[i]?yor|dogum|tarih)/i.test(assistantFolded);
+    const mentionsCargo = /(kargo|teslimat|gonderi|gonder|bugun)/i.test(assistantFolded);
+    if (!mentionsCargo || asksForField) return null;
+
+    return {
+      reply: 'Peki efendim, ba\u015fka bir iste\u011finiz var m\u0131?',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'CALLBACK',
+    };
+  }
+
   private async maybeHandleTextClosing(
     input: BrainInput,
     lastMessage: string,
