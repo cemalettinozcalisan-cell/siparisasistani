@@ -316,6 +316,7 @@ function summarizeDraft(draft: Record<string, unknown> | null): string {
 
 /** Ham PCM (s16le) dosyasını bir kez asenkron okuyup AudioFrame listesine çevirir. */
 async function loadPcmFrames(filePath: string, sampleRate = 24000, chunkMs = 20): Promise<AudioFrame[]> {
+  const startedAt = Date.now();
   const buf = await readFile(filePath);
   const usable = Math.floor(buf.byteLength / 2) * 2;
   const bytes = buf.subarray(0, usable);
@@ -327,16 +328,19 @@ async function loadPcmFrames(filePath: string, sampleRate = 24000, chunkMs = 20)
   for (let i = 0; i < bytes.length; i += CHUNK) {
     frames.push(...abs.write(bytes.subarray(i, Math.min(i + CHUNK, bytes.length))));
     // Dosya okuma ve frame üretimi tek turda event-loop'u kilitlemesin.
-    if (++chunkIndex % 16 === 0) {
+    if (++chunkIndex % 4 === 0) {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
   frames.push(...abs.flush());
-  logOpeningPcm(bytes, sampleRate);
+  await logOpeningPcm(bytes, sampleRate);
+  console.log(
+    `[pipeline-agent] opening.pcm preload tamam: ${frames.length} frame, ${Date.now() - startedAt} ms`,
+  );
   return frames;
 }
 
-function logOpeningPcm(bytes: Buffer, sampleRate: number): void {
+async function logOpeningPcm(bytes: Buffer, sampleRate: number): Promise<void> {
   const samples = Math.floor(bytes.byteLength / 2);
   let peak = 0;
   let prev = 0;
@@ -350,6 +354,9 @@ function logOpeningPcm(bytes: Buffer, sampleRate: number): void {
     if (delta > maxDelta) maxDelta = delta;
     sumSquares += sample * sample;
     prev = sample;
+    if (i > 0 && i % 32768 === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
   const rms = samples > 0 ? Math.sqrt(sumSquares / samples) : 0;
   console.log(
