@@ -77,6 +77,10 @@ interface BrainSessionState {
   freeShippingUpsellSuggested?: boolean;
   productInfoFallbackAsked?: boolean;
   wholesaleLeadCreated?: boolean;
+  savedAddress?: string;
+  savedCity?: string;
+  addressConfirmationPending?: boolean;
+  savedAddressRejected?: boolean;
 }
 
 export interface CallSummary {
@@ -199,6 +203,16 @@ export class AiBrainService {
 
     // Oturumda sipariş varsa idempotency uygulanır; ancak order_action="new" ise yeni sipariş açılabilir.
     const sessionState = await this.getSessionState(sessionId);
+    if (!sessionState.skipMemory) {
+      const savedProfile = await this.getSavedCustomerProfile(input.tenantId, input.phone);
+      if (savedProfile) {
+        if (!sessionState.customerName && savedProfile.name) sessionState.customerName = savedProfile.name;
+        if (!sessionState.savedAddressRejected) {
+          if (!sessionState.savedAddress && savedProfile.address) sessionState.savedAddress = savedProfile.address;
+          if (!sessionState.savedCity && savedProfile.city) sessionState.savedCity = savedProfile.city;
+        }
+      }
+    }
     const sessionOrderId = await this.getSessionOrderId(sessionId);
     const isWhatsApp = input.channel === 'whatsapp';
     // WhatsApp testinde yeni oturum ilk siparişa kadar taze sayılır; telefon davranışı korunur.
@@ -235,6 +249,10 @@ export class AiBrainService {
       sessionState.district = undefined;
       sessionState.freeShippingUpsellSuggested = false;
       sessionState.wholesaleLeadCreated = false;
+      sessionState.addressConfirmationPending = false;
+      sessionState.savedAddress = undefined;
+      sessionState.savedCity = undefined;
+      sessionState.savedAddressRejected = false;
       await this.patchSessionState(sessionId, {
         orderTargetId: null,
         pendingUpdate: false,
@@ -248,6 +266,10 @@ export class AiBrainService {
         district: '',
         freeShippingUpsellSuggested: false,
         wholesaleLeadCreated: false,
+        addressConfirmationPending: false,
+        savedAddress: undefined,
+        savedCity: undefined,
+        savedAddressRejected: false,
       });
     } else if (updateRequest) {
       sessionState.orderTargetId = existingOrderId || recentOrder?.id || sessionState.orderTargetId || null;
@@ -316,6 +338,8 @@ export class AiBrainService {
       orderContextId,
     );
     if (cancelReply) return cancelReply;
+
+    await this.maybeConfirmSavedAddress(input, lastMessage, sessionId, sessionState);
 
     const postOrderAckReply = await this.maybeHandlePostOrderShortAck(
       input,
@@ -611,8 +635,21 @@ export class AiBrainService {
         ...(paymentRawForState ? { paymentRaw: paymentRawForState } : {}),
         ...(paymentGroupForState ? { paymentGroup: paymentGroupForState } : {}),
         ...(effectiveProducts.length ? { products: effectiveProducts } : {}),
+        ...(sessionState.savedAddress ? { savedAddress: sessionState.savedAddress } : {}),
+        ...(sessionState.savedCity ? { savedCity: sessionState.savedCity } : {}),
       });
     }
+
+    const savedAddressReply = await this.maybePromptSavedAddress(
+      input,
+      parsed.products || [],
+      address,
+      effectiveName,
+      sessionState,
+      sessionId,
+      duplicateWarning,
+    );
+    if (savedAddressReply) return savedAddressReply;
 
     const missingAddress = missingAddressParts(address, city, district, {
       lastMessage,
@@ -1437,6 +1474,25 @@ export class AiBrainService {
     return (data?.name as string) || undefined;
   }
 
+  private async getSavedCustomerProfile(
+    tenantId: string,
+    phone: string,
+  ): Promise<{ name?: string; address?: string; city?: string } | null> {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return null;
+    const { data } = await this.supabase.db
+      .from('customers')
+      .select('name, address, city')
+      .eq('tenant_id', tenantId)
+      .in('phone', this.phoneVariants(digits))
+      .maybeSingle();
+    if (!data) return null;
+    const row = data as { name?: string; address?: string; city?: string };
+    const address = String(row.address || '').trim();
+    const city = String(row.city || '').trim();
+    return address || city ? { name: row.name, address, city } : { name: row.name };
+  }
+
   private async getSessionState(sessionId: string): Promise<BrainSessionState> {
     const { data } = await this.supabase.db
       .from('conversation_sessions')
@@ -1872,6 +1928,90 @@ export class AiBrainService {
    * zaten vedalasmaysa bos cevap doner; boylece "Hakan Bey" gibi yarim
    * hitap mesajlari tekrar gonderilmez.
    */
+  private savedAddressText(address?: string, city?: string): string {
+    const a = String(address || '').trim();
+    const c = String(city || '').trim();
+    if (!a) return c;
+    if (!c || a.toLocaleLowerCase('tr-TR').includes(c.toLocaleLowerCase('tr-TR'))) return a;
+    return `${a}, ${c}`;
+  }
+
+  private districtFromAddress(address?: string, city?: string): string {
+    const parts = String(address || '').split(',').map((p) => p.trim()).filter(Boolean);
+    const last = parts[parts.length - 1] || '';
+    const c = String(city || '').trim().toLocaleLowerCase('tr-TR');
+    if (last && last.toLocaleLowerCase('tr-TR') !== c && !last.toLocaleLowerCase('tr-TR').includes(c)) {
+      return last;
+    }
+    return '';
+  }
+
+  /** Müşteri kayıtlı adresini onayladığında adresi taslağa aktarır. */
+  private async maybeConfirmSavedAddress(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    state: BrainSessionState,
+  ): Promise<void> {
+    if (input.channel === 'phone' || !state.addressConfirmationPending || !state.savedAddress) return;
+    const folded = foldTr(lastMessage);
+    const negative = /(hayir|degil|yanlis|farkli|baska)/i.test(folded);
+    if (negative) {
+      await this.patchSessionState(sessionId, {
+        addressConfirmationPending: false,
+        savedAddressRejected: true,
+      });
+      state.addressConfirmationPending = false;
+      state.savedAddressRejected = true;
+      return;
+    }
+    if (!/(evet|tamam|dogru|onay|kabul|peki)/i.test(folded)) {
+      await this.patchSessionState(sessionId, { addressConfirmationPending: false });
+      state.addressConfirmationPending = false;
+      return;
+    }
+    const address = state.savedAddress;
+    const city = state.savedCity || state.city || '';
+    const district = state.district || this.districtFromAddress(address, city);
+    await this.patchSessionState(sessionId, {
+      address,
+      city,
+      district,
+      addressConfirmationPending: false,
+    });
+    state.address = address;
+    state.city = city;
+    state.district = district;
+    state.addressConfirmationPending = false;
+  }
+
+  /** Kayıtlı adresi tam olarak okuyup onay ister. */
+  private async maybePromptSavedAddress(
+    input: BrainInput,
+    products: { product_name?: string; quantity?: number; unit?: string }[],
+    address: string,
+    effectiveName: string,
+    state: BrainSessionState,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone' || !products.length || address || !state.savedAddress || state.savedAddressRejected) return null;
+    if (state.addressConfirmationPending || !this.isCompleteCustomerName(effectiveName)) return null;
+    await this.patchSessionState(sessionId, { addressConfirmationPending: true });
+    state.addressConfirmationPending = true;
+    return {
+      reply: `Kayıtlı adresiniz: ${this.savedAddressText(state.savedAddress, state.savedCity)}.\nBu adres doğru mu?`,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'ORDER',
+    };
+  }
+
   /**
    * Toptan miktarında veya "toptan" talebinde fiyat tanımlı değilse
    * sipariş oluşturmayı durdurur ve panele teklif/talep kaydı açar.
