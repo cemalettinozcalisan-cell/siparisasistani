@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { readFileSync, existsSync, copyFileSync, mkdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, basename } from 'node:path';
 import { AudioFrame } from '@livekit/rtc-node';
 import { RoomServiceClient } from 'livekit-server-sdk';
@@ -26,6 +27,7 @@ import * as silero from '@livekit/agents-plugin-silero';
 import { TelephonyBackgroundVoiceCancellation } from '@livekit/noise-cancellation-node';
 
 loadEnv({ path: fileURLToPath(new URL('../.env', import.meta.url)) });
+const OPENING_PCM_PATH = fileURLToPath(new URL('../assets/opening.pcm', import.meta.url));
 
 // ---------------------------------------------------------------------------
 // Config
@@ -312,19 +314,63 @@ function summarizeDraft(draft: Record<string, unknown> | null): string {
   return parts.length ? parts.join(' | ') : '(henüz bilgi yok)';
 }
 
-/** Ham PCM (s16le) dosyasını AudioFrame akışına çevirir (fishaudio ile aynı: AudioByteStream). */
-function pcmFramesFromFile(filePath: string, sampleRate = 24000, chunkMs = 20): ReadableStream<AudioFrame> {
-  const buf = readFileSync(filePath);
+/** Ham PCM (s16le) dosyasını bir kez asenkron okuyup AudioFrame listesine çevirir. */
+async function loadPcmFrames(filePath: string, sampleRate = 24000, chunkMs = 20): Promise<AudioFrame[]> {
+  const buf = await readFile(filePath);
   const usable = Math.floor(buf.byteLength / 2) * 2;
   const bytes = buf.subarray(0, usable);
   const spf = Math.max(1, Math.round((sampleRate * chunkMs) / 1000));
   const abs = new AudioByteStream(sampleRate, 1, spf);
   const frames: AudioFrame[] = [];
   const CHUNK = 8192;
+  let chunkIndex = 0;
   for (let i = 0; i < bytes.length; i += CHUNK) {
     frames.push(...abs.write(bytes.subarray(i, Math.min(i + CHUNK, bytes.length))));
+    // Dosya okuma ve frame üretimi tek turda event-loop'u kilitlemesin.
+    if (++chunkIndex % 16 === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
   frames.push(...abs.flush());
+  logOpeningPcm(bytes, sampleRate);
+  return frames;
+}
+
+function logOpeningPcm(bytes: Buffer, sampleRate: number): void {
+  const samples = Math.floor(bytes.byteLength / 2);
+  let peak = 0;
+  let prev = 0;
+  let maxDelta = 0;
+  let sumSquares = 0;
+  for (let i = 0; i < samples; i++) {
+    const sample = bytes.readInt16LE(i * 2) / 32768;
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+    const delta = Math.abs(sample - prev);
+    if (delta > maxDelta) maxDelta = delta;
+    sumSquares += sample * sample;
+    prev = sample;
+  }
+  const rms = samples > 0 ? Math.sqrt(sumSquares / samples) : 0;
+  console.log(
+    `[pipeline-agent] opening.pcm ok: ${(bytes.byteLength / (sampleRate * 2)).toFixed(2)}s ` +
+    `peak=${peak.toFixed(2)} rms=${rms.toFixed(2)} maxDelta=${maxDelta.toFixed(3)}`,
+  );
+}
+
+let openingFramesPromise: Promise<AudioFrame[] | null> | null = null;
+
+function getOpeningFrames(): Promise<AudioFrame[] | null> {
+  if (!openingFramesPromise) {
+    openingFramesPromise = loadPcmFrames(OPENING_PCM_PATH, 24000).catch((e) => {
+      console.error(`[pipeline-agent] opening.pcm okunamadi: ${(e as Error).message}`);
+      return null;
+    });
+  }
+  return openingFramesPromise;
+}
+
+function framesToStream(frames: AudioFrame[]): ReadableStream<AudioFrame> {
   let idx = 0;
   return new ReadableStream<AudioFrame>({
     pull(controller) {
@@ -332,6 +378,11 @@ function pcmFramesFromFile(filePath: string, sampleRate = 24000, chunkMs = 20): 
       controller.enqueue(frames[idx++]);
     },
   });
+}
+
+// Agent process başlarken açılış kaydını hazırla; ilk aramada disk/frame işi kalmasın.
+if ((process.env.IVR_OPENING_AUDIO || 'false').toLowerCase() === 'true' && existsSync(OPENING_PCM_PATH)) {
+  void getOpeningFrames();
 }
 
 const TOOL_RULE =
@@ -844,15 +895,17 @@ export default defineAgent({
     const cleanForTts = (s: string): string =>
       String(s || '').replace(/&/g, ' ve ').replace(/%/g, ' yüzde ').replace(/\s+/g, ' ').trim();
 
-    const OPENING_PCM = fileURLToPath(new URL('../assets/opening.pcm', import.meta.url));
-    const hasOpeningAudio = existsSync(OPENING_PCM);
+    const hasOpeningAudio = existsSync(OPENING_PCM_PATH);
     if (!hasOpeningAudio) console.warn('[pipeline-agent] opening.pcm bulunamadi -> menu TTS ile okunacak');
 
     const ivrEnabled = (process.env.IVR_ENABLED || 'true').toLowerCase() !== 'false';
     // Açılış menüsü gerçek kayıttan (opening.pcm) mı çalınsın? Varsayılan: HAYIR (TTS).
     const openingAudioOn =
       (process.env.IVR_OPENING_AUDIO || 'false').toLowerCase() === 'true' && hasOpeningAudio;
-    if (openingAudioOn) console.log('[pipeline-agent] IVR menü: gerçek kayıt (opening.pcm)');
+    if (openingAudioOn) {
+      console.log('[pipeline-agent] IVR menü: gerçek kayıt (opening.pcm), preload başlatıldı');
+      void getOpeningFrames();
+    }
     const ivrTimeout = Number(process.env.IVR_TIMEOUT_MS || 6000) || 6000;
     const menuText = ivrTexts?.menu ||
       'Gastronomi şehri Afyonkarahisar\'dan sevgiler, saygılar. Kişisel Verileri Koruma Kanunu kapsamında, sizlere daha iyi hizmet verebilmek adına görüşmelerimiz kaydedilmektedir. Kanun kapsamında ki Aydınlatma metnini dinlemek için 1\'e, sipariş vermek için 2\'ye basınız.';
@@ -881,10 +934,14 @@ export default defineAgent({
         console.error(`[pipeline-agent] TTS calma hatasi: ${(e as Error).message}`);
       }
     };
-    // Menü: gerçek kayıt (opening.pcm) varsa dosyadan çal (kesilemez), yoksa TTS'e düş.
+    // Menü: gerçek kayıt (opening.pcm) varsa önceden yüklenmiş frame'lerden çal, yoksa TTS'e düş.
     const playMenu = async (): Promise<void> => {
       try {
-        const audio = openingAudioOn ? pcmFramesFromFile(OPENING_PCM, 24000) : undefined;
+        const frames = openingAudioOn ? await getOpeningFrames() : null;
+        const audio = frames ? framesToStream(frames) : undefined;
+        if (openingAudioOn && !audio) {
+          console.warn('[pipeline-agent] opening.pcm hazır değil -> menu TTS ile okunacak');
+        }
         const h = session.say(menuText, { audio, allowInterruptions: false });
         await h.waitForPlayout();
       } catch (e) {
