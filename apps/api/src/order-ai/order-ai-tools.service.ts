@@ -871,14 +871,16 @@ export class OrderAiToolsService {
     orderId: string; orderNumber: string; status: string; total: number;
     cargoCompany: string; trackingNumber: string; customerName: string; customerPhone: string; createdAt: string;
   } | null> {
-    const wanted = String(args.order_number || args.orderNumber || args.no || '').trim();
+    const wanted = this.normalizeOrderNumber(String(args.order_number || args.orderNumber || args.no || ''));
     const phone = String(args.phone || d.customer.phone || '').replace(/[^\d]/g, '');
-    const sel = 'id, order_number, status, total_price, cargo_company, tracking_number, created_at, customer:customer_id(name, phone)';
+    const sel = 'id, order_number, status, total_price, cargo_company, tracking_number, created_at, customer_name, customer_phone, customer:customer_id(name, phone)';
     try {
       if (wanted) {
         const { data } = await this.supabase.db.from('orders').select(sel)
           .eq('tenant_id', tenantId).eq('order_number', wanted).maybeSingle();
         if (data) return this.mapOrder(data);
+        // Sipariş numarası verildiyse telefonla başka siparişe düşme.
+        return null;
       }
       if (phone) {
         const { data: cust } = await this.supabase.db.from('customers').select('id')
@@ -894,13 +896,23 @@ export class OrderAiToolsService {
     return null;
   }
 
+  private normalizeOrderNumber(value: string): string {
+    const raw = String(value || '').replace(/^\s*#/, '').trim();
+    const digits = raw.replace(/\D/g, '');
+    if (/^\d{7}$/.test(digits)) return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+    return raw;
+  }
+
   private mapOrder(o: any) {
     const c = (o.customer || {}) as any;
     return {
       orderId: String(o.id), orderNumber: String(o.order_number), status: String(o.status),
       total: Number(o.total_price || 0), cargoCompany: String(o.cargo_company || ''),
-      trackingNumber: String(o.tracking_number || ''), customerName: String(c.name || ''),
-      customerPhone: String(c.phone || ''), createdAt: String(o.created_at || ''),
+      trackingNumber: String(o.tracking_number || ''),
+      // Sipariş anındaki snapshot esastır; customer_id ilişkisi sadece fallback.
+      customerName: String(o.customer_name || c.name || ''),
+      customerPhone: String(o.customer_phone || c.phone || ''),
+      createdAt: String(o.created_at || ''),
     };
   }
 

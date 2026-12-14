@@ -890,7 +890,8 @@ export default defineAgent({
       agent,
       room: ctx.room,
       // Görüşme sesini kaydet (RecorderIO → ctx.sessionDirectory/audio.ogg). Esnaf dinleyebilsin.
-      record: true,
+      // Teşhis için PIPELINE_RECORD=false ile geçici olarak kapatılabilir.
+      record: (process.env.PIPELINE_RECORD || 'true').toLowerCase() !== 'false',
       // Gelen ses için eko/arka-ses temizliği (SIP/telefon için ayarlı BVC) — kesintileri azaltır.
       // Not: BVC açıkken SIP trunk'ta krisp KAPALI olmalı (iki gelişmiş model üst üste binmesin).
       // Gelen ses için eko/arka-ses temizliği (SIP/telefon için ayarlı BVC) — kesintileri azaltır.
