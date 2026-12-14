@@ -75,7 +75,9 @@ interface BrainSessionState {
   products?: { product_name: string; quantity: number; unit?: string }[];
   orderTargetId?: string | null;
   freeShippingUpsellSuggested?: boolean;
+  freeShippingUpsellDeclined?: boolean;
   productInfoFallbackAsked?: boolean;
+  birthdayDiscountRequested?: boolean;
 }
 
 export interface CallSummary {
@@ -233,6 +235,8 @@ export class AiBrainService {
       sessionState.city = undefined;
       sessionState.district = undefined;
       sessionState.freeShippingUpsellSuggested = false;
+      sessionState.freeShippingUpsellDeclined = false;
+      sessionState.birthdayDiscountRequested = false;
       await this.patchSessionState(sessionId, {
         orderTargetId: null,
         pendingUpdate: false,
@@ -245,6 +249,8 @@ export class AiBrainService {
         city: '',
         district: '',
         freeShippingUpsellSuggested: false,
+        freeShippingUpsellDeclined: false,
+        birthdayDiscountRequested: false,
       });
     } else if (updateRequest) {
       sessionState.orderTargetId = existingOrderId || recentOrder?.id || sessionState.orderTargetId || null;
@@ -314,14 +320,18 @@ export class AiBrainService {
     );
     if (cancelReply) return cancelReply;
 
-    const closingReply = await this.maybeHandleTextClosing(input, lastMessage, sessionId, duplicateWarning);
-    if (closingReply) return closingReply;
+    const upsellReply = await this.maybeHandleFreeShippingUpsellResponse(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      settings,
+      duplicateWarning,
+    );
+    if (upsellReply) return upsellReply;
 
     const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
     if (pendingIbanReply) return pendingIbanReply;
-
-    const discountReply = await this.maybeHandleInstagramDiscountQuestion(input, lastMessage, sessionId);
-    if (discountReply) return discountReply;
 
     const cargoReply = await this.maybeHandleCargoQuestion(
       input,
@@ -335,11 +345,25 @@ export class AiBrainService {
     );
     if (cargoReply) return cargoReply;
 
+    // Doğum günü, genel indirim cevabından ÖNCE çalışmalı.
+    const birthdayReply = await this.maybeHandleBirthdayFollowUp(
+      input,
+      lastMessage,
+      sessionId,
+      settings,
+      orderContextId,
+      duplicateWarning,
+    );
+    if (birthdayReply) return birthdayReply;
+
+    const discountReply = await this.maybeHandleInstagramDiscountQuestion(input, lastMessage, sessionId);
+    if (discountReply) return discountReply;
+
+    const closingReply = await this.maybeHandleTextClosing(input, lastMessage, sessionId, duplicateWarning);
+    if (closingReply) return closingReply;
+
     const paymentFeeReply = await this.maybeHandlePaymentFeeQuestion(input, lastMessage, sessionId, duplicateWarning);
     if (paymentFeeReply) return paymentFeeReply;
-
-    const birthdayReply = await this.maybeHandleBirthdayFollowUp(input, lastMessage, sessionId, duplicateWarning);
-    if (birthdayReply) return birthdayReply;
 
     // Step 5: Prompt
     const tenantName = await this.getTenantName(input.tenantId);
@@ -632,6 +656,7 @@ export class AiBrainService {
       parsed.reply = 'Peki, sipari\u015finizi tamamlayal\u0131m m\u0131?';
     }
     parsed.reply = this.stripBirthdayQuestion(parsed.reply, lastMessage);
+    parsed.reply = this.stripRepeatedOrderCreated(parsed.reply, existingOrderNumber, lastMessage);
     if (!parsed.reply) {
       parsed.reply = closingMessage
         ? 'Rica ederim, size iyi g\u00fcnler dilerim.'
@@ -832,7 +857,8 @@ export class AiBrainService {
         foldTr(lastAssistantText),
       );
     const postOrderAck = !!targetOrderId && !wantsNew && !(isWhatsApp && freshSession) && !updateRequest &&
-      !sessionState.pendingUpdate && !infoRequest && !birthdayContext && (affirmation || closingMessage);
+      !sessionState.pendingUpdate && !infoRequest && !birthdayContext &&
+      !/(kargo|teslimat|gonderi|bugun)/i.test(foldedLastMessage) && (affirmation || closingMessage);
     if (postOrderAck) {
       return {
         reply: targetOrderNumber
@@ -1701,6 +1727,23 @@ export class AiBrainService {
     return cleaned;
   }
 
+  /** Sipariş sonrası kargo/teslimat sorusunda "Siparişiniz oluşturuldu" tekrarını engeller. */
+  private stripRepeatedOrderCreated(
+    reply: string | undefined,
+    orderNumber: string | undefined,
+    lastMessage: string,
+  ): string {
+    const text = String(reply || '');
+    if (!orderNumber || !/(kargo|teslimat|gonderi|bugun)/i.test(foldTr(lastMessage))) return text;
+    const cleaned = text
+      .replace(/[^.!?\n]*sipari[s\u015f]iniz\s+olu[s\u015f]turuldu[^.!?\n]*[.!?]?/gi, '')
+      .replace(new RegExp(`#?\\s*${orderNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi'), '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return cleaned || text;
+  }
+
   private stripPricingSummary(reply: string | undefined): string {
     return String(reply || '')
       .replace(/G(?:u|\u00fc)ncel\s+sipari[s\u015f]\s+toplam[^.!?\n]*[.!?]?/gi, '')
@@ -1841,8 +1884,9 @@ export class AiBrainService {
     const folded = foldTr(lastMessage);
     const hasQuestion = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(folded);
     const hasBirthdayInfo = /(do[g\u011f]um|birthday)/i.test(folded);
+    const hasCargoInfo = /(kargo|gonderi|teslimat|teslim|kargom|kargoya)/i.test(folded);
     const farewell = /(^|\s)(tesekkur|tesekkurler|sagol|sagolun|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak|kolay\s*gelsin)\b/i.test(folded);
-    if (!farewell || hasQuestion || hasBirthdayInfo) return null;
+    if (!farewell || hasQuestion || hasBirthdayInfo || hasCargoInfo) return null;
 
     const lastAssistant = [...input.messages]
       .reverse()
@@ -1915,7 +1959,7 @@ export class AiBrainService {
     const lastMessage = input.messages[input.messages.length - 1]?.content || '';
     if ((input.channel !== 'instagram' && input.channel !== 'whatsapp') || !reply || confirmed) return reply;
     if (/(fiyat|ne\s*kadar|i\u00e7erik|icerik|saklama|saklan)/i.test(lastMessage)) return reply;
-    if (sessionState.freeShippingUpsellSuggested || sessionState.orderTargetId) return reply;
+    if (sessionState.freeShippingUpsellSuggested || sessionState.freeShippingUpsellDeclined || sessionState.orderTargetId) return reply;
     if (!settings || settings.cargo_free_enabled !== true) return reply;
 
     const type = String(settings.cargo_free_type || 'amount');
@@ -1960,6 +2004,120 @@ export class AiBrainService {
     await this.patchSessionState(sessionId, { freeShippingUpsellSuggested: true });
     sessionState.freeShippingUpsellSuggested = true;
     return upsell;
+  }
+
+  /**
+   * "3 kg'a tamamlayalım" teklifine kısa cevapları deterministik işler.
+   * Telefon akışına dokunmaz; sipariş oluşturmaz, sadece miktarı günceller.
+   */
+  private async maybeHandleFreeShippingUpsellResponse(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    settings: Record<string, unknown> | null | undefined,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    if (!sessionState.freeShippingUpsellSuggested || sessionState.orderTargetId) return null;
+    if (!settings || settings.cargo_free_enabled !== true) return null;
+    const type = String(settings.cargo_free_type || 'amount');
+    if (type !== 'weight' && type !== 'quantity') return null;
+    const threshold = type === 'weight'
+      ? Number(settings.cargo_free_weight || 0)
+      : Number(settings.cargo_free_quantity || 0);
+    if (!(threshold > 0)) return null;
+
+    const folded = foldTr(lastMessage);
+    const negative = /(hayir|degil|istemiyorum|vazgec|kalsin|gerek\s*yok)/i.test(folded);
+    const affirmative = /(tamam|olur|evet|peki|tamamla|olsun)/i.test(folded);
+    const explicitThreshold = type === 'weight'
+      ? new RegExp(`(?:^|\\s)${threshold}(?:[.,]0+)?\\s*(kg|kilo|kilogram)(?:\\s|$)|(?:kg|kilo|kilogram)\\s*(?:${threshold})(?:\\s|$)`, 'i').test(folded)
+      : new RegExp(`(?:^|\\s)${threshold}\\s*(adet|tane)(?:\\s|$)|(?:adet|tane)\\s*${threshold}(?:\\s|$)`, 'i').test(folded);
+    if (!negative && !affirmative && !explicitThreshold) return null;
+
+    const products = this.normalizeUpsellProducts(sessionState.products);
+    if (!products.length) return null;
+    const nextStep = this.buildNextOrderStep(input, sessionState);
+
+    if (negative) {
+      await this.patchSessionState(sessionId, {
+        freeShippingUpsellSuggested: false,
+        freeShippingUpsellDeclined: true,
+      });
+      sessionState.freeShippingUpsellSuggested = false;
+      sessionState.freeShippingUpsellDeclined = true;
+      const current = products[0];
+      const unit = String(current.unit || '').toLowerCase() === 'kg' ? 'kg' : 'adet';
+      return {
+        reply: [`Peki, ${current.quantity} ${unit} ${current.product_name} olarak devam ediyorum.`, nextStep].filter(Boolean).join(' '),
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'ORDER',
+      };
+    }
+
+    // "4 kg olsun" gibi farklı bir miktar söylenirse burada zorlamayalım.
+    const otherQuantity = folded.match(/(\d+(?:[.,]\d+)?)\s*(kg|kilo|kilogram|adet|tane)/i);
+    if (otherQuantity && Number(String(otherQuantity[1]).replace(',', '.')) !== threshold) return null;
+
+    const updatedProducts = products.map((item, index) => index === 0 ? { ...item, quantity: threshold } : item);
+    await this.patchSessionState(sessionId, {
+      products: updatedProducts,
+      freeShippingUpsellSuggested: false,
+      freeShippingUpsellDeclined: false,
+    });
+    sessionState.products = updatedProducts;
+    sessionState.freeShippingUpsellSuggested = false;
+    sessionState.freeShippingUpsellDeclined = false;
+
+    let summary = '';
+    try {
+      const quote = await this.pricing.quote(input.tenantId, updatedProducts);
+      if (quote.items.length) {
+        summary = `Toplam ${quote.total.toLocaleString('tr-TR')} TL.`;
+      }
+    } catch { /* yoksay */ }
+    const item = updatedProducts[0];
+    const unit = String(item.unit || '').toLowerCase() === 'kg' ? 'kg' : 'adet';
+    return {
+      reply: [`Tamamdır, ${item.quantity} ${unit} ${item.product_name} olarak güncelledim. ${summary}`, nextStep]
+        .filter(Boolean).join(' '),
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'ORDER',
+    };
+  }
+
+  private buildNextOrderStep(input: BrainInput, state: BrainSessionState): string {
+    if (!this.isCompleteCustomerName(state.customerName)) {
+      return 'Siparişi tamamlayabilmem için adınızı ve soyadınızı öğrenebilir miyim?';
+    }
+    const address = String(state.address || '').trim();
+    const city = String(state.city || '').trim();
+    const district = String(state.district || '').trim();
+    if (!address || !city || !district) {
+      return input.channel === 'whatsapp'
+        ? 'Teslimat için mahalle, sokak/cadde, ilçe ve il bilgilerini yazabilir misiniz?'
+        : 'Teslimat adresinizi alabilir miyim? Mahalle, sokak, ilçe ve il bilgilerini birlikte yazabilirsiniz.';
+    }
+    if (input.channel === 'instagram' && !String(state.phone || input.phone || '').trim()) {
+      return 'Teslimat için telefon numaranızı alabilir miyim?';
+    }
+    if (!state.payment) {
+      return 'Ödemeyi havale/EFT ile mi, kapıda ödeme ile mi yapmak istersiniz?';
+    }
+    return 'Siparişi onaylıyor musunuz?';
   }
 
   private normalizeUpsellProducts(value: unknown): { product_name: string; quantity: number; unit?: string }[] {
@@ -2106,7 +2264,7 @@ export class AiBrainService {
     const feeQuestion = !durationWords &&
       /(kargo|gonderi|teslimat)[^.!?\n]*(ucret|fiyat|bedel|ne\s*kadar|kac\s*para|dahil|ucretsiz|bedava)/.test(folded);
     const timingQuestion =
-      /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|bugun.*(kargo|gonder|teslim)|yarin.*(kargo|gonder|teslim)|takip|kargom\s*nerede)/.test(folded);
+      /(kargolan|kargoya|kargom|kargomu|kargom\s*nerede|takip|gonderilir|kac\s*gunde|sure|kargo[^.!?\n]{0,30}(ne\s*zaman|bugun|yarin|kac\s*gunde)|(kargo|teslim|teslimat|gonderi)[^.!?\n]{0,30}(bugun|yarin|ne\s*zaman)|(ne\s*zaman|bugun|yarin)[^.!?\n]{0,30}(kargo|teslim|teslimat|gonderi))/i.test(folded);
     if (!feeQuestion && !timingQuestion) return null;
 
     const paymentClarification = await this.persistTextPaymentForSideQuestion(
@@ -2412,6 +2570,8 @@ export class AiBrainService {
     input: BrainInput,
     lastMessage: string,
     sessionId: string,
+    settings: Record<string, unknown> | null | undefined,
+    orderContextId?: string,
     duplicateWarning?: string,
   ): Promise<BrainOutput | null> {
     if (input.channel === 'phone') return null;
@@ -2420,7 +2580,12 @@ export class AiBrainService {
       .find((m) => m.role === 'assistant')?.content || '';
     const assistantFolded = foldTr(lastAssistant);
     const folded = foldTr(lastMessage);
-    const birthdayPhone = (await this.getSessionState(sessionId)).phone || input.phone;
+    const state = await this.getSessionState(sessionId);
+    const birthdayPhone = state.phone || input.phone;
+    const discountLabel = this.birthdayDiscountLabel(settings);
+    const birthdayOffer = discountLabel
+      ? `Doğum gününüzde size özel ${discountLabel} indirimimiz var.`
+      : 'Doğum gününüzde size özel bir indirimimiz var.';
 
     const findBirthday = (text: string): string | null => {
       const direct = parseBirthday(text);
@@ -2448,7 +2613,10 @@ export class AiBrainService {
     const affirmative = !negative && /(evet|tamam|dogru|onay|kabul|olur|peki)/i.test(folded);
     const discountAsked = /(indirim|s[u\u00fc]rpriz|hediye)/i.test(folded);
 
-    const askBirthdayReply = 'Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Do\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131r m\u0131s\u0131n\u0131z?';
+    const askBirthdayReply = `${birthdayOffer} Do\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131r m\u0131s\u0131n\u0131z?`;
+    const discountInfoReply = discountLabel
+      ? `Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel ${discountLabel} indirim tan\u0131ml\u0131. Bu indirimi bir sonraki sipari\u015finizde kullanabilirsiniz.`
+      : 'Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Bu indirimi bir sonraki sipari\u015finizde kullanabilirsiniz.';
     const discountReply: BrainOutput = {
       reply: askBirthdayReply,
       confidence: 100,
@@ -2460,13 +2628,44 @@ export class AiBrainService {
       duplicateWarning,
       intent: 'PRODUCT_INFO',
     };
-    const savedReply = 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.';
+    const savedReply = discountLabel
+      ? `Do\u011fum tarihinizi kaydettim; do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel ${discountLabel} indirim tan\u0131ml\u0131. Bir sonraki sipari\u015finizde kullanabilirsiniz.`
+      : 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.';
     const notSavedReply = 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.';
     const congratulationReply = (name?: string) =>
       `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.\n${savedReply}`;
 
-    if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks) && !findBirthdayIntent(lastMessage)) {
-      return { ...discountReply, reply: askBirthdayReply };
+    const sameDayBirthday = /(bugun|bugün).*(dogum|dogdum)|(dogum|dogdum).*(bugun|bugün)/i.test(folded);
+    const currentOrderDiscountRequest =
+      /(bu|simdiki|mevcut|bugunku)\s*siparis|siparis(te|imde|imden|teki)[^.!?\n]*indirim|indirim[^.!?\n]*siparis/.test(folded);
+    const currentBirthdayIntent = findBirthdayIntent(lastMessage);
+
+    if (sameDayBirthday && !!orderContextId && (discountAsked || currentOrderDiscountRequest)) {
+      if (currentBirthdayIntent) {
+        await this.persistBirthday(input.tenantId, birthdayPhone, currentBirthdayIntent.iso, sessionId);
+      }
+      const name = state.customerName || await this.getCustomerName(input.tenantId, birthdayPhone);
+      const recorded = (discountAsked || currentOrderDiscountRequest)
+        ? await this.recordBirthdayDiscountRequest(input, lastMessage, sessionId, orderContextId)
+        : false;
+      const policy = discountLabel
+        ? `Normalde doğum günü indirimi (${discountLabel}) bir sonraki siparişinizde geçerli.`
+        : 'Normalde doğum günü indirimi bir sonraki siparişinizde geçerli.';
+      const recordText = recorded
+        ? 'Bu talebinizi işletmemize ilettim; kontrol edip size bilgi verecekler.'
+        : 'Talebinizi not aldım; işletmemiz kontrol edecek.';
+      return {
+        ...discountReply,
+        reply: [
+          `${customerSalutation(name)} doğum gününüzü kutlarız; sağlıklı mutlu yıllar dileriz.`,
+          policy,
+          recordText,
+        ].filter(Boolean).join(' '),
+      };
+    }
+
+    if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks) && !currentBirthdayIntent) {
+      return { ...discountReply, reply: discountInfoReply };
     }
 
     // "2 Aralık 1962, doğru mudur?" sorusuna "Evet" cevabı: tarihi asistan
@@ -2525,6 +2724,66 @@ export class AiBrainService {
       };
     }
     return null;
+  }
+
+  private birthdayDiscountLabel(settings: Record<string, unknown> | null | undefined): string | null {
+    const type = String(settings?.birthday_discount_type || '').toLowerCase();
+    const value = Number(settings?.birthday_discount_value || 0);
+    if (!(value > 0)) return null;
+    if (type === 'percent' || type === 'percentage') return `%${value.toLocaleString('tr-TR')}`;
+    if (type === 'amount' || type === 'fixed') return `${value.toLocaleString('tr-TR')} TL`;
+    return null;
+  }
+
+  /** Aynı gün doğum günü indirimi talebini sipariş notuna ve panele kaydeder. */
+  private async recordBirthdayDiscountRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    orderId?: string,
+  ): Promise<boolean> {
+    try {
+      const state = await this.getSessionState(sessionId);
+      if (state.birthdayDiscountRequested) return true;
+
+      if (orderId) {
+        const { data: order } = await this.supabase.db
+          .from('orders')
+          .select('customer_note')
+          .eq('tenant_id', input.tenantId)
+          .eq('id', orderId)
+          .maybeSingle();
+        const note = 'Aynı gün doğum günü indirimi talebi: Müşteri mevcut siparişte indirim uygulanmasını istedi.';
+        const existing = String((order as { customer_note?: string } | null)?.customer_note || '').trim();
+        if (!existing.includes(note)) {
+          await this.supabase.db
+            .from('orders')
+            .update({ customer_note: [existing, note].filter(Boolean).join('\n') })
+            .eq('tenant_id', input.tenantId)
+            .eq('id', orderId);
+        }
+      }
+
+      await this.complaintProcessor.process({
+        tenantId: input.tenantId,
+        customer: {
+          name: state.customerName,
+          phone: state.phone || input.phone,
+        },
+        orderId,
+        complaintType: 'birthday_discount',
+        complaintSeverity: 'LOW',
+        complaintConfidence: 100,
+        description: `Aynı gün doğum günü indirimi talebi (${input.channel}): "${lastMessage}"`,
+        channel: input.channel,
+        sessionId,
+      });
+      await this.patchSessionState(sessionId, { birthdayDiscountRequested: true });
+      return true;
+    } catch (e) {
+      this.logger.warn(`Doğum günü indirimi talebi kaydedilemedi: ${(e as Error).message}`);
+      return false;
+    }
   }
 
   private async maybeHandleCancellation(
