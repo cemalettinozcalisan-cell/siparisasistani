@@ -217,6 +217,7 @@ export class PromptEngineService {
           const l = (last || {}) as any;
           if (l.order_number) lines.push(`Son sipariş: #${l.order_number} (durum: ${l.status}${l.cargo_company ? ', kargo: ' + l.cargo_company : ''}${l.tracking_number ? ', takip: ' + l.tracking_number : ''})`);
           lines.push('Müşteri "kayıtlı adresime gönderin" derse get_customer_address aracıyla adresi getir, TAM oku ve teyit al.');
+          lines.push('Kayıtlı teslimat adresi varsa ve müşteri yeni bir adres vermediyse, adresin TAMAMINI (mahalle, sokak, apartman, no, kat, daire, ilçe, il) oku ve "Bu adres doğru mu?" diye teyit al. Onay alınmadan siparişi tamamlamaya geçme. Onaylanırsa customer.address, customer.city ve customer.district alanlarını doldur.');
           customerSection = lines.join('\n');
         }
       }

@@ -76,6 +76,7 @@ interface BrainSessionState {
   orderTargetId?: string | null;
   freeShippingUpsellSuggested?: boolean;
   productInfoFallbackAsked?: boolean;
+  wholesaleLeadCreated?: boolean;
 }
 
 export interface CallSummary {
@@ -233,6 +234,7 @@ export class AiBrainService {
       sessionState.city = undefined;
       sessionState.district = undefined;
       sessionState.freeShippingUpsellSuggested = false;
+      sessionState.wholesaleLeadCreated = false;
       await this.patchSessionState(sessionId, {
         orderTargetId: null,
         pendingUpdate: false,
@@ -245,6 +247,7 @@ export class AiBrainService {
         city: '',
         district: '',
         freeShippingUpsellSuggested: false,
+        wholesaleLeadCreated: false,
       });
     } else if (updateRequest) {
       sessionState.orderTargetId = existingOrderId || recentOrder?.id || sessionState.orderTargetId || null;
@@ -530,6 +533,16 @@ export class AiBrainService {
     parsed.payment = normalizedPayment || (paymentResolution.status === 'none' ? parsed.payment : '');
     parsed.address = address || parsed.address;
     parsed.customer = effectiveCustomer as typeof parsed.customer;
+
+    const wholesaleLeadReply = await this.maybeHandleWholesaleLead(
+      input,
+      parsed.products || [],
+      lastMessage,
+      sessionId,
+      duplicateWarning,
+    );
+    if (wholesaleLeadReply) return wholesaleLeadReply;
+
     const businessConfirmed =
       sessionState.businessConfirmed === true ||
       !!companyName ||
@@ -1859,6 +1872,109 @@ export class AiBrainService {
    * zaten vedalasmaysa bos cevap doner; boylece "Hakan Bey" gibi yarim
    * hitap mesajlari tekrar gonderilmez.
    */
+  /**
+   * Toptan miktarında veya "toptan" talebinde fiyat tanımlı değilse
+   * sipariş oluşturmayı durdurur ve panele teklif/talep kaydı açar.
+   */
+  private async maybeHandleWholesaleLead(
+    input: BrainInput,
+    products: { product_name?: string; quantity?: number; unit?: string }[],
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone' || !products.length) return null;
+    const folded = foldTr(lastMessage);
+    const wholesaleRequested = /(toptan|toplu|palet|koli|kasa|tepsi|yuk|yük)/i.test(folded);
+
+    const { data: rows } = await this.supabase.db
+      .from('products')
+      .select('product_name, wholesale_price, wholesale_min_qty, active')
+      .eq('tenant_id', input.tenantId)
+      .eq('active', true);
+    const list = (rows || []) as Array<Record<string, unknown>>;
+    const norm = (value: unknown) => String(value || '').toLocaleLowerCase('tr-TR').trim();
+    let missing = false;
+    let belowMin = false;
+    let minQuantity = 0;
+
+    for (const p of products) {
+      const product = list.find((row) =>
+        norm(row.product_name) === norm(p.product_name) ||
+        norm(row.product_name).includes(norm(p.product_name)) ||
+        norm(p.product_name).includes(norm(row.product_name)),
+      );
+      if (!product) {
+        if (wholesaleRequested) missing = true;
+        continue;
+      }
+      const min = Number(product.wholesale_min_qty || 0);
+      const wholesale = Number(product.wholesale_price || 0);
+      const qty = Number(p.quantity) || 0;
+      if (min > 0 && qty >= min) {
+        if (!(wholesale > 0)) missing = true;
+      }
+      if (wholesaleRequested) {
+        if (!(wholesale > 0) || min <= 0) missing = true;
+        if (min > 0 && qty < min) {
+          belowMin = true;
+          minQuantity = Math.max(minQuantity, min);
+        }
+      }
+    }
+
+    if (!missing) {
+      if (wholesaleRequested && belowMin && minQuantity > 0) {
+        return {
+          reply: `Toptan fiyat için minimum ${minQuantity.toLocaleString('tr-TR')} kg gerekiyor efendim. Toptan siparişinizi bu miktara tamamlamak ister misiniz?`,
+          confidence: 100,
+          orderCreated: false,
+          sessionId,
+          needsHuman: false,
+          maintenanceMode: false,
+          afterHours: false,
+          duplicateWarning,
+          intent: 'PRODUCT_INFO',
+        };
+      }
+      return null;
+    }
+
+    const state = await this.getSessionState(sessionId);
+    if (!state.wholesaleLeadCreated) {
+      try {
+        await this.complaintProcessor.process({
+          tenantId: input.tenantId,
+          customer: {
+            name: state.customerName,
+            phone: state.phone || input.phone,
+          },
+          complaintType: 'wholesale_quote',
+          complaintSeverity: 'LOW',
+          complaintConfidence: 100,
+          description: `Toptan fiyat talebi: ${products.map((p) => `${p.quantity} ${p.unit || 'KG'} ${p.product_name}`).join(', ')}. Ürün için toptan fiyat/minimum miktar tanımlı değil.`,
+          channel: input.channel,
+          sessionId,
+        });
+      } catch (e) {
+        this.logger.warn(`Toptan teklif talebi kaydedilemedi: ${(e as Error).message}`);
+      }
+      await this.patchSessionState(sessionId, { wholesaleLeadCreated: true });
+    }
+
+    return {
+      reply: 'Toptan talebiniz oluştu, arkadaşlara yönlendirdim, teşekkür ederiz.',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: true,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
   /**
    * Sipariş sonrası "tamam/peki" gibi kısa onaylarda AI'nın sipariş
    * oluşturma veya doğum günü sorusunu yeniden üretmesini engeller.
