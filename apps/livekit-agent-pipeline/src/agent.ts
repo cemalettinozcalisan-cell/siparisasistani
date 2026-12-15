@@ -26,7 +26,11 @@ import * as fishaudio from '@livekit/agents-plugin-fishaudio';
 import * as silero from '@livekit/agents-plugin-silero';
 import { TelephonyBackgroundVoiceCancellation } from '@livekit/noise-cancellation-node';
 
-loadEnv({ path: fileURLToPath(new URL('../.env', import.meta.url)) });
+const envFile = process.env.PIPELINE_ENV_FILE;
+const envPath = envFile
+  ? (isAbsolute(envFile) ? envFile : fileURLToPath(new URL(`../${envFile}`, import.meta.url)))
+  : fileURLToPath(new URL('../.env', import.meta.url));
+loadEnv({ path: envPath });
 const OPENING_PCM_PATH = fileURLToPath(new URL('../assets/opening.pcm', import.meta.url));
 
 // ---------------------------------------------------------------------------
