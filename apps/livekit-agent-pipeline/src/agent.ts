@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
-import { readFileSync, existsSync, copyFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { isAbsolute, join, basename } from 'node:path';
+import { isAbsolute, join, basename, dirname } from 'node:path';
+import { Session } from 'node:inspector';
 import { AudioFrame } from '@livekit/rtc-node';
 import { RoomServiceClient } from 'livekit-server-sdk';
 import { config as loadEnv } from 'dotenv';
@@ -111,6 +112,9 @@ const LLM_PROVIDER = (process.env.PIPELINE_LLM || 'deepseek').toLowerCase(); // 
 const LLM_MODEL = process.env.PIPELINE_LLM_MODEL || 'deepseek-chat';
 const TTS_PROVIDER = (process.env.PIPELINE_TTS || 'elevenlabs').toLowerCase(); // elevenlabs | openai
 const TTS_MODEL = process.env.PIPELINE_TTS_MODEL || '';
+const STT_FALLBACK_ENABLED = (process.env.PIPELINE_STT_FALLBACK_ENABLED || 'false').toLowerCase() === 'true';
+const OPENAI_STT_MODEL = process.env.OPENAI_STT_MODEL || 'gpt-4o-transcribe';
+const STT_FALLBACK_PROVIDER = (process.env.PIPELINE_STT_FALLBACK_PROVIDER || (OPENAI_API_KEY ? 'openai' : GROQ_API_KEY ? 'groq' : '')).toLowerCase();
 
 const DEFAULT_DID = process.env.ORDER_AI_DID || '902722010640';
 const DEFAULT_TENANT = process.env.DEFAULT_TENANT_ID || '00000000-0000-0000-0000-000000000001';
@@ -256,6 +260,20 @@ function pushTranscript(role: 'user' | 'assistant', text: string): void {
   const last = agentTranscript[agentTranscript.length - 1];
   if (last && last.role === role && last.text === t && now - (last.at || 0) <= 2500) return;
   agentTranscript.push({ role, text: t, at: now });
+}
+
+async function reportMetrics(
+  tenantId: string,
+  sessionId: string,
+  metrics: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/api/order-ai/agent/metrics`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agent-secret': AGENT_SECRET },
+      body: JSON.stringify({ tenantId, sessionId, metrics }),
+    });
+  } catch { /* yoksay */ }
 }
 
 async function reportTranscript(tenantId: string, sessionId: string): Promise<void> {
@@ -571,7 +589,7 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
 // ---------------------------------------------------------------------------
 // STT / LLM / TTS (fallback zinciri env ile seçilir)
 // ---------------------------------------------------------------------------
-function buildStt(): stt.STT {
+function buildPrimaryStt(): stt.STT {
   if (STT_PROVIDER === 'deepgram') {
     // Deepgram Nova-2 (telefon için ayarlı) — Whisper'ın sessizlikte halüsinasyon sorununu çözer.
     return new deepgram.STT({
@@ -617,6 +635,64 @@ function buildStt(): stt.STT {
     detectLanguage: false,
     useRealtime: false,
   });
+}
+
+function buildStt(
+  vad: any,
+  onAvailability?: (provider: string, available: boolean, allUnavailable: boolean) => void,
+): stt.STT {
+  const primary = buildPrimaryStt();
+  if (!STT_FALLBACK_ENABLED || STT_PROVIDER !== 'deepgram') return primary;
+
+  let fallback: stt.STT | null = null;
+  let fallbackLabel = '';
+  if (STT_FALLBACK_PROVIDER === 'openai' && OPENAI_API_KEY) {
+    fallback = new openai.STT({
+      apiKey: OPENAI_API_KEY,
+      model: OPENAI_STT_MODEL,
+      language: 'tr',
+      detectLanguage: false,
+      useRealtime: true,
+      vad,
+    });
+    fallbackLabel = `openai/${OPENAI_STT_MODEL}`;
+  } else if (GROQ_API_KEY) {
+    fallback = new openai.STT({
+      apiKey: GROQ_API_KEY,
+      baseURL: 'https://api.groq.com/openai/v1',
+      model: process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo',
+      language: 'tr',
+      detectLanguage: false,
+      useRealtime: false,
+      vad,
+    });
+    fallbackLabel = `groq/${process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo'}`;
+  }
+  if (!fallback) {
+    console.warn('[pipeline-agent] STT fallback istendi ama uygun saglayici anahtari yok');
+    return primary;
+  }
+
+  (fallback as any).on('error', (e: any) => {
+    console.error(`[pipeline-agent] STT fallback error: ${e?.message || String(e)}`);
+  });
+  const adapter = new stt.FallbackAdapter({
+    sttInstances: [primary, fallback],
+    vad,
+  });
+  (adapter as any).on('stt_availability_changed', (ev: { stt?: { label?: string }; available?: boolean }) => {
+    const provider = String(ev?.stt?.label || 'unknown');
+    const available = ev?.available === true;
+    let allUnavailable = false;
+    try {
+      const statuses = (adapter as any).status as Array<{ available?: boolean }> | undefined;
+      allUnavailable = Array.isArray(statuses) && statuses.length > 0 && statuses.every((s) => s.available === false);
+    } catch { /* yoksay */ }
+    console.log(`[pipeline-agent] STT availability: ${provider} -> ${available ? 'available' : 'unavailable'} allUnavailable=${allUnavailable}`);
+    onAvailability?.(provider, available, allUnavailable);
+  });
+  console.log(`[pipeline-agent] STT fallback aktif: deepgram -> ${fallbackLabel}`);
+  return adapter;
 }
 
 function buildLlm(): google.LLM | openai.LLM {
@@ -715,7 +791,87 @@ export default defineAgent({
     const sessionId = ctx.room.name || `lk-${Date.now()}`;
     agentTranscript = [];
 
-    console.log(`[pipeline-agent] oturum room=${sessionId} caller=${caller || '?'} did=${did || DEFAULT_DID} tenant=${tenantId} stt=${STT_PROVIDER} llm=${LLM_MODEL} tts=${TTS_PROVIDER}`);
+    let cpuProfiler: Session | null = null;
+    const cpuProfilePath = process.env.PIPELINE_CPU_PROFILE_PATH
+      || (process.env.PIPELINE_CPU_PROFILE === 'true' ? join(ctx.sessionDirectory, 'cpu.cpuprofile') : '');
+    if (cpuProfilePath) {
+      try {
+        cpuProfiler = new Session();
+        cpuProfiler.connect();
+        cpuProfiler.post('Profiler.enable');
+        cpuProfiler.post('Profiler.start');
+        console.log(`[pipeline-profile] CPU profiler basladi: ${cpuProfilePath}`);
+      } catch (e) {
+        console.error(`[pipeline-profile] CPU profiler baslatilamadi: ${(e as Error).message}`);
+        cpuProfiler = null;
+      }
+    }
+    const stopCpuProfiler = (): Promise<void> => new Promise((resolve) => {
+      const profiler = cpuProfiler;
+      cpuProfiler = null;
+      if (!profiler) return resolve();
+      try {
+        profiler.post('Profiler.stop', (err: Error | null, result?: { profile?: unknown }) => {
+          try {
+            if (!err && result?.profile) {
+              mkdirSync(dirname(cpuProfilePath), { recursive: true });
+              writeFileSync(cpuProfilePath, JSON.stringify(result.profile));
+              console.log(`[pipeline-profile] CPU profiler yazildi: ${cpuProfilePath}`);
+            } else if (err) {
+              console.error(`[pipeline-profile] CPU profiler durdurulamadi: ${err.message}`);
+            }
+          } catch (e) {
+            console.error(`[pipeline-profile] CPU profiler yazilamadi: ${(e as Error).message}`);
+          } finally {
+            try { profiler.disconnect(); } catch { /* yoksay */ }
+            resolve();
+          }
+        });
+      } catch {
+        try { profiler.disconnect(); } catch { /* yoksay */ }
+        resolve();
+      }
+    });
+
+    const callStartedAt = Date.now();
+    const callMetrics: Record<string, unknown> = {
+      startedAt: new Date(callStartedAt).toISOString(),
+      sttProvider: STT_PROVIDER,
+      sttFallbackEnabled: STT_FALLBACK_ENABLED,
+      llmModel: LLM_MODEL,
+      ttsProvider: TTS_PROVIDER,
+      toolErrorCount: 0,
+      toolErrors: [] as Array<Record<string, unknown>>,
+      sttFailoverCount: 0,
+      eventLoopBlockedCount: 0,
+      eventLoopMaxLagMs: 0,
+      eouMs: [] as number[],
+      transcriptionDelayMs: [] as number[],
+      llmTtftMs: [] as number[],
+      llmDurationMs: [] as number[],
+      ttsTtfbMs: [] as number[],
+      ttsAudioMs: [] as number[],
+      sttAudioMs: [] as number[],
+      sttDurationMs: [] as number[],
+      userTurnCount: 0,
+      assistantTurnCount: 0,
+      transcriptCount: 0,
+      silenceMs: 0,
+    };
+    let loopLast = Date.now();
+    let silenceStart = 0;
+    let sttAllUnavailable = false;
+    const loopTimer = setInterval(() => {
+      const now = Date.now();
+      const lag = now - loopLast - 50;
+      if (lag > 100) {
+        callMetrics.eventLoopBlockedCount = Number(callMetrics.eventLoopBlockedCount || 0) + 1;
+        callMetrics.eventLoopMaxLagMs = Math.max(Number(callMetrics.eventLoopMaxLagMs || 0), Math.round(lag));
+      }
+      loopLast = now;
+    }, 50);
+
+    console.log(`[pipeline-agent] oturum room=${sessionId} caller=${caller || '?'} did=${did || DEFAULT_DID} tenant=${tenantId} stt=${STT_PROVIDER} fallback=${STT_FALLBACK_ENABLED} llm=${LLM_MODEL} tts=${TTS_PROVIDER}`);
 
     if (caller) {
       try {
@@ -748,8 +904,22 @@ export default defineAgent({
       instructions: systemInstruction,
       tools: buildOrderTools(tenantId, sessionId, (action, result) => {
         lastToolAt = Date.now();
-        const r = (result || {}) as { ok?: boolean };
-        if (action === 'confirm_order' && r.ok) { birthdayPending = true; birthdayNudged = false; lastToolAt = 0; }
+        const r = (result || {}) as { ok?: boolean; error?: string; result?: Record<string, unknown> };
+        if (r.ok === false) {
+          callMetrics.toolErrorCount = Number(callMetrics.toolErrorCount || 0) + 1;
+          (callMetrics.toolErrors as Array<Record<string, unknown>>).push({
+            action,
+            error: String(r.error || 'tool_error'),
+            at: new Date().toISOString(),
+          });
+        }
+        if (action === 'confirm_order' && r.ok) {
+          birthdayPending = true;
+          birthdayNudged = false;
+          lastToolAt = 0;
+          callMetrics.orderCreated = true;
+          if (r.result?.orderNumber) callMetrics.orderNumber = r.result.orderNumber;
+        }
         if (action === 'set_birthday') { birthdayPending = false; }
       }),
     });
@@ -762,8 +932,23 @@ export default defineAgent({
       prefixPaddingDuration: 500,
     });
     const ttsJessica = buildTts();
+    const fallbackVad = STT_FALLBACK_ENABLED
+      ? await silero.VAD.load({
+          activationThreshold: 0.75,
+          minSpeechDuration: 500,
+          minSilenceDuration: 300,
+          prefixPaddingDuration: 500,
+        })
+      : vad;
     const session = new voice.AgentSession({
-      stt: buildStt(),
+      stt: buildStt(fallbackVad, (provider, available, allUnavailable) => {
+        if (!available) {
+          callMetrics.sttFailoverCount = Number(callMetrics.sttFailoverCount || 0) + 1;
+          console.error(`[pipeline-alarm] STT_FAILOVER provider=${provider} fallback=${STT_FALLBACK_PROVIDER}/${OPENAI_STT_MODEL} allUnavailable=${allUnavailable}`);
+        }
+        sttAllUnavailable = allUnavailable;
+        if (allUnavailable) console.error('[pipeline-alarm] STT_ALL_UNAVAILABLE');
+      }),
       llm: buildLlm(),
       tts: ttsJessica,
       vad,
@@ -783,6 +968,7 @@ export default defineAgent({
     session.on(AgentSessionEventTypes.UserInputTranscribed, (ev) => {
       if (ev.isFinal && ev.transcript.trim()) {
         console.log(`[pipeline-agent] KULLANICI: ${ev.transcript.trim().slice(0, 300)}`);
+        callMetrics.userTurnCount = Number(callMetrics.userTurnCount || 0) + 1;
         pushTranscript('user', ev.transcript.trim());
       }
     });
@@ -791,13 +977,25 @@ export default defineAgent({
     session.on(AgentSessionEventTypes.MetricsCollected, (ev) => {
       const m = ev.metrics as unknown as Record<string, unknown>;
       const type = String(m?.type || '');
+      const push = (key: string, value: unknown): void => {
+        const n = Number(value);
+        if (Number.isFinite(n)) (callMetrics[key] as number[]).push(Math.round(n));
+      };
       if (type === 'eou_metrics') {
+        push('eouMs', m.endOfUtteranceDelayMs);
+        push('transcriptionDelayMs', m.transcriptionDelayMs);
         console.log(`[pipeline-agent] METRIC EOU: endOfUtterance=${m.endOfUtteranceDelayMs}ms transcription=${m.transcriptionDelayMs}ms`);
       } else if (type === 'llm_metrics') {
+        push('llmTtftMs', m.ttftMs);
+        push('llmDurationMs', m.durationMs);
         console.log(`[pipeline-agent] METRIC LLM: ttft=${m.ttftMs}ms duration=${m.durationMs}ms`);
       } else if (type === 'tts_metrics') {
+        push('ttsTtfbMs', m.ttfbMs);
+        push('ttsAudioMs', m.audioDurationMs);
         console.log(`[pipeline-agent] METRIC TTS: ttfb=${m.ttfbMs}ms audio=${m.audioDurationMs}ms`);
       } else if (type === 'stt_metrics') {
+        push('sttAudioMs', m.audioDurationMs);
+        push('sttDurationMs', m.durationMs);
         console.log(`[pipeline-agent] METRIC STT: audio=${m.audioDurationMs}ms duration=${m.durationMs}ms`);
       }
     });
@@ -807,14 +1005,26 @@ export default defineAgent({
     let silenceSince = 0;
     let silenceStage = 0;
     let ivrDone = false;
+    let sttEarlyWarned = false;
     session.on(AgentSessionEventTypes.AgentStateChanged, (ev) => {
       agentBusy = ev.newState === 'speaking' || ev.newState === 'thinking';
       if (ev.newState === 'speaking') lastToolAt = 0;
-      if (ev.newState === 'listening') silenceSince = Date.now();
+      if (ev.newState === 'listening') {
+        silenceSince = Date.now();
+        silenceStart = Date.now();
+      }
     });
     session.on(AgentSessionEventTypes.UserStateChanged, (ev) => {
       userSpeaking = ev.newState === 'speaking';
-      if (userSpeaking) { silenceSince = 0; silenceStage = 0; }
+      if (userSpeaking) {
+        if (silenceStart) {
+          callMetrics.silenceMs = Number(callMetrics.silenceMs || 0) + (Date.now() - silenceStart);
+          silenceStart = 0;
+        }
+        silenceSince = 0;
+        silenceStage = 0;
+        sttEarlyWarned = false;
+      }
     });
 
     const recoverFromToolGap = async (): Promise<void> => {
@@ -861,7 +1071,13 @@ export default defineAgent({
         if (watchdogTicks % 5 === 0) {
           console.log(`[watchdog] idle=${Math.round(idle / 1000)}s stage=${silenceStage} ivrDone=${ivrDone} agentBusy=${agentBusy} userSpeaking=${userSpeaking}`);
         }
-        if (silenceStage === 0 && idle > 8000) {
+        if (silenceStage === 0 && sttAllUnavailable && !sttEarlyWarned && idle > 3000) {
+          sttEarlyWarned = true;
+          silenceStage = 1;
+          silenceSince = Date.now();
+          console.error('[watchdog] erken STT uyarisi: tum STT saglayicilari yok');
+          void sayTts('Sizi duyamıyorum, beni duyabiliyor musunuz?');
+        } else if (silenceStage === 0 && idle > 8000) {
           silenceStage = 1;
           silenceSince = Date.now();
           console.log('[watchdog] 1. uyari: sesinizi alamiyorum');
@@ -884,10 +1100,22 @@ export default defineAgent({
     }, 1000);
     session.on(AgentSessionEventTypes.Close, () => {
       clearInterval(watchdog);
-      // Çağrı kapanınca: sipariş onaylanmadıysa/oluşmadıysa kaydet (abandoned/no_confirm).
-      void reportSessionEnd(tenantId, sessionId);
-      void reportTranscript(tenantId, sessionId);
-      void saveRecording(tenantId, sessionId, caller || '', ctx.sessionDirectory);
+      clearInterval(loopTimer);
+      if (silenceStart) {
+        callMetrics.silenceMs = Number(callMetrics.silenceMs || 0) + (Date.now() - silenceStart);
+        silenceStart = 0;
+      }
+      callMetrics.durationMs = Date.now() - callStartedAt;
+      callMetrics.transcriptCount = agentTranscript.length;
+      callMetrics.assistantTurnCount = agentTranscript.filter((m) => m.role === 'assistant').length;
+      void (async () => {
+        await stopCpuProfiler();
+        await reportSessionEnd(tenantId, sessionId);
+        await reportTranscript(tenantId, sessionId);
+        await saveRecording(tenantId, sessionId, caller || '', ctx.sessionDirectory);
+        await reportMetrics(tenantId, sessionId, callMetrics);
+        console.log(`[pipeline-metrics] ${JSON.stringify(callMetrics)}`);
+      })();
     });
 
     await session.start({
@@ -976,6 +1204,7 @@ export default defineAgent({
       }
       if (!proceed) {
         console.log('[pipeline-agent] IVR: tuslama yok -> gorusme kapatiliyor');
+        clearInterval(loopTimer);
         try { ctx.room.off('dtmfReceived' as never, onDtmf as never); } catch { /* yoksay */ }
         try { await ctx.room.disconnect(); } catch { /* yoksay */ }
         return;

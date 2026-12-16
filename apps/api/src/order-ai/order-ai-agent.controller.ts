@@ -88,6 +88,17 @@ export class OrderAiAgentController {
     return result;
   }
 
+  @Post('metrics')
+  async metrics(
+    @Headers('x-agent-secret') secret: string,
+    @Body() body: { tenantId?: string; sessionId?: string; metrics?: Record<string, unknown> },
+  ) {
+    this.guard(secret);
+    const tenantId = String(body?.tenantId || '');
+    if (!tenantId) throw new UnauthorizedException('tenantId gerekli');
+    return this.tools.recordMetrics(tenantId, String(body?.sessionId || ''), body?.metrics || {});
+  }
+
   /** Görüşmenin gerçek transkriptini kaydet (detay sayfası için). */
   @Post('transcript')
   async transcript(

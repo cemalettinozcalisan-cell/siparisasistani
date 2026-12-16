@@ -723,6 +723,41 @@ export class OrderAiToolsService {
     }
   }
 
+  async recordMetrics(
+    tenantId: string,
+    sessionId: string,
+    metrics: Record<string, unknown>,
+  ): Promise<{ ok: boolean; id?: string; reason?: string }> {
+    try {
+      const { data, error } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('id, session_data, created_at')
+        .eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (error) throw error;
+      const raw = (data || []).find((s) => {
+        const sd = typeof s.session_data === 'string'
+          ? (() => { try { return JSON.parse(s.session_data) as Record<string, unknown>; } catch { return null; } })()
+          : (s.session_data as Record<string, unknown> | null);
+        return sd?.external_session_id === sessionId;
+      });
+      if (!raw) return { ok: false, reason: 'oturum bulunamadı' };
+      const existing = typeof raw.session_data === 'string'
+        ? (() => { try { return JSON.parse(raw.session_data) as Record<string, unknown>; } catch { return {}; } })()
+        : ((raw.session_data as Record<string, unknown> | null) || {});
+      const { error: updErr } = await this.supabase.db
+        .from('conversation_sessions')
+        .update({ session_data: { ...existing, metrics }, updated_at: new Date().toISOString() })
+        .eq('id', raw.id);
+      if (updErr) throw updErr;
+      return { ok: true, id: raw.id };
+    } catch (e) {
+      this.logger.error(`recordMetrics başarısız: ${(e as Error).message}`);
+      return { ok: false, reason: (e as Error).message };
+    }
+  }
+
   /** Sesli görüşmenin gerçek transkriptini ai_audit_logs'a yazar (detay sayfası buradan okur). */
   async recordTranscript(
     tenantId: string,
