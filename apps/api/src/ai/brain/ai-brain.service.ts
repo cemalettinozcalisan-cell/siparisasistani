@@ -77,6 +77,7 @@ interface BrainSessionState {
   freeShippingUpsellSuggested?: boolean;
   productInfoFallbackAsked?: boolean;
   wholesaleLeadCreated?: boolean;
+  wholesaleInfoPending?: boolean;
   savedAddress?: string;
   savedCity?: string;
   addressConfirmationPending?: boolean;
@@ -249,6 +250,7 @@ export class AiBrainService {
       sessionState.district = undefined;
       sessionState.freeShippingUpsellSuggested = false;
       sessionState.wholesaleLeadCreated = false;
+      sessionState.wholesaleInfoPending = false;
       sessionState.addressConfirmationPending = false;
       sessionState.savedAddress = undefined;
       sessionState.savedCity = undefined;
@@ -266,6 +268,7 @@ export class AiBrainService {
         district: '',
         freeShippingUpsellSuggested: false,
         wholesaleLeadCreated: false,
+        wholesaleInfoPending: false,
         addressConfirmationPending: false,
         savedAddress: undefined,
         savedCity: undefined,
@@ -355,6 +358,15 @@ export class AiBrainService {
 
     const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
     if (pendingIbanReply) return pendingIbanReply;
+
+    const wholesaleInfoReply = await this.maybeHandleWholesaleInfoRequest(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      duplicateWarning,
+    );
+    if (wholesaleInfoReply) return wholesaleInfoReply;
 
     const discountReply = await this.maybeHandleInstagramDiscountQuestion(input, lastMessage, sessionId);
     if (discountReply) return discountReply;
@@ -561,7 +573,6 @@ export class AiBrainService {
     const wholesaleLeadReply = await this.maybeHandleWholesaleLead(
       input,
       parsed.products || [],
-      lastMessage,
       sessionId,
       duplicateWarning,
     );
@@ -2013,19 +2024,157 @@ export class AiBrainService {
   }
 
   /**
-   * Toptan miktarında veya "toptan" talebinde fiyat tanımlı değilse
-   * sipariş oluşturmayı durdurur ve panele teklif/talep kaydı açar.
+   * Toptan fiyat bilgi talebini karşılar: miktarı toplar ve panele talep açar.
+   * Telefon akışı etkilenmez.
+   */
+  private async maybeHandleWholesaleInfoRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const pending = sessionState.wholesaleInfoPending === true;
+    const infoIntent = this.isWholesaleInfoIntent(lastMessage);
+    if (!pending && !infoIntent) return null;
+
+    const quantity = this.extractWholesaleQuantity(lastMessage);
+    if (!quantity) {
+      if (pending) {
+        await this.patchSessionState(sessionId, { wholesaleInfoPending: false });
+        sessionState.wholesaleInfoPending = false;
+        return null;
+      }
+      await this.patchSessionState(sessionId, { wholesaleInfoPending: true });
+      sessionState.wholesaleInfoPending = true;
+      return {
+        reply:
+          'Efendim toptan fiyatlandırma konusunda doğrudan yetkim bulunmuyor, ancak talebinizi yetkili ekibimize hemen iletebilirim. İlgili arkadaşlarımız size en doğru teklifi sunacaklardır. Ne kadar alım yapmayı düşünüyorsunuz?',
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'PRODUCT_INFO',
+      };
+    }
+
+    const state = await this.getSessionState(sessionId);
+    const productsText = (state.products || [])
+      .filter((p) => p && p.product_name)
+      .map((p) => `${p.quantity} ${p.unit || 'KG'} ${p.product_name}`)
+      .join(', ');
+    const description = [
+      'Toptan fiyat bilgi talebi.',
+      `Miktar: ${quantity.quantity} ${quantity.unit}.`,
+      productsText ? `Oturumdaki ürün: ${productsText}.` : '',
+      `Müşteri mesajı: "${String(lastMessage || '').trim().slice(0, 300)}"`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    await this.ensureWholesaleLead(input, sessionId, description, state);
+    await this.patchSessionState(sessionId, { wholesaleInfoPending: false });
+    sessionState.wholesaleInfoPending = false;
+
+    return {
+      reply:
+        'Teşekkür ederim. Toptan fiyat talebinizi ilgili ekibimize ilettim; en doğru teklif için sizinle iletişime geçecekler.',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: true,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
+  private isWholesaleInfoIntent(lastMessage: string): boolean {
+    const raw = String(lastMessage || '');
+    const folded = foldTr(raw);
+    if (!/\btoptan\b/.test(folded)) return false;
+    if (/(istemiyorum|vazgec|hayir|degil|gerek\s*yok|sonra)/i.test(folded)) return false;
+    if (/(indirim|iskonto|kampanya|promosyon)/i.test(folded)) return false;
+    const orderIntent = /(siparis\s*ver|siparis\s*olustur|alacagim|almak\s*istiyorum|ekle|onayliyorum|verelim|istiyorum)/i.test(folded);
+    const infoCue = /(fiyat|fiyatlandirma|teklif|ne\s*kadar|kac\s*para|nasil|nedir|bilgi|ogrenebilir|alabilir\s*miyim|sorabilir\s*miyim|var\s*mi|\?)/i.test(folded);
+    if (!infoCue) return false;
+    if (orderIntent && !/(nedir|ne\s*kadar|kac\s*para|bilgi|ogrenebilir|alabilir\s*miyim|sorabilir\s*miyim|\?)/i.test(folded)) {
+      return false;
+    }
+    return true;
+  }
+
+  private extractWholesaleQuantity(message: string): { quantity: number; unit: string } | null {
+    const folded = foldTr(String(message || '')).replace(/(\d)[.,](\d)/g, '$1.$2');
+    const withUnit = folded.match(/(\d+(?:\.\d+)?)\s*(kg|kilo|kilogram|adet|tane|sap|koli|tepsi|palet)\b/i);
+    if (withUnit) {
+      const quantity = Number(withUnit[1]);
+      if (!Number.isFinite(quantity) || quantity <= 0) return null;
+      const units: Record<string, string> = {
+        kg: 'KG',
+        kilo: 'KG',
+        kilogram: 'KG',
+        adet: 'ADET',
+        tane: 'ADET',
+        sap: 'SAP',
+        koli: 'KOLI',
+        tepsi: 'TEPSI',
+        palet: 'PALET',
+      };
+      return { quantity, unit: units[withUnit[2].toLowerCase()] || 'KG' };
+    }
+    const plain = folded.trim().match(/^(\d+(?:\.\d+)?)$/);
+    if (plain) {
+      const quantity = Number(plain[1]);
+      if (Number.isFinite(quantity) && quantity > 0) return { quantity, unit: 'KG' };
+    }
+    return null;
+  }
+
+  private async ensureWholesaleLead(
+    input: BrainInput,
+    sessionId: string,
+    description: string,
+    state: BrainSessionState,
+  ): Promise<void> {
+    if (state.wholesaleLeadCreated) return;
+    try {
+      await this.complaintProcessor.process({
+        tenantId: input.tenantId,
+        customer: {
+          name: state.customerName,
+          phone: state.phone || input.phone,
+        },
+        complaintType: 'wholesale_quote',
+        complaintSeverity: 'LOW',
+        complaintConfidence: 100,
+        description,
+        channel: input.channel,
+        sessionId,
+      });
+    } catch (e) {
+      this.logger.warn(`Toptan teklif talebi kaydedilemedi: ${(e as Error).message}`);
+    }
+    await this.patchSessionState(sessionId, { wholesaleLeadCreated: true });
+    state.wholesaleLeadCreated = true;
+  }
+
+  /**
+   * Toptan miktarı panelde tanımlı minimum miktara göre belirlenir.
+   * Eşik karşılanıp toptan fiyat tanımlı değilse sipariş durdurulur ve panele talep açılır.
    */
   private async maybeHandleWholesaleLead(
     input: BrainInput,
     products: { product_name?: string; quantity?: number; unit?: string }[],
-    lastMessage: string,
     sessionId: string,
     duplicateWarning?: string,
   ): Promise<BrainOutput | null> {
     if (input.channel === 'phone' || !products.length) return null;
-    const folded = foldTr(lastMessage);
-    const wholesaleRequested = /(toptan|toplu|palet|koli|kasa|tepsi|yuk|yük)/i.test(folded);
 
     const { data: rows } = await this.supabase.db
       .from('products')
@@ -2035,8 +2184,6 @@ export class AiBrainService {
     const list = (rows || []) as Array<Record<string, unknown>>;
     const norm = (value: unknown) => String(value || '').toLocaleLowerCase('tr-TR').trim();
     let missing = false;
-    let belowMin = false;
-    let minQuantity = 0;
 
     for (const p of products) {
       const product = list.find((row) =>
@@ -2044,63 +2191,22 @@ export class AiBrainService {
         norm(row.product_name).includes(norm(p.product_name)) ||
         norm(p.product_name).includes(norm(row.product_name)),
       );
-      if (!product) {
-        if (wholesaleRequested) missing = true;
-        continue;
-      }
+      if (!product) continue;
       const min = Number(product.wholesale_min_qty || 0);
       const wholesale = Number(product.wholesale_price || 0);
       const qty = Number(p.quantity) || 0;
-      if (min > 0 && qty >= min) {
-        if (!(wholesale > 0)) missing = true;
-      }
-      if (wholesaleRequested) {
-        if (!(wholesale > 0) || min <= 0) missing = true;
-        if (min > 0 && qty < min) {
-          belowMin = true;
-          minQuantity = Math.max(minQuantity, min);
-        }
-      }
+      if (min > 0 && qty >= min && !(wholesale > 0)) missing = true;
     }
 
-    if (!missing) {
-      if (wholesaleRequested && belowMin && minQuantity > 0) {
-        return {
-          reply: `Toptan fiyat için minimum ${minQuantity.toLocaleString('tr-TR')} kg gerekiyor efendim. Toptan siparişinizi bu miktara tamamlamak ister misiniz?`,
-          confidence: 100,
-          orderCreated: false,
-          sessionId,
-          needsHuman: false,
-          maintenanceMode: false,
-          afterHours: false,
-          duplicateWarning,
-          intent: 'PRODUCT_INFO',
-        };
-      }
-      return null;
-    }
+    if (!missing) return null;
 
     const state = await this.getSessionState(sessionId);
-    if (!state.wholesaleLeadCreated) {
-      try {
-        await this.complaintProcessor.process({
-          tenantId: input.tenantId,
-          customer: {
-            name: state.customerName,
-            phone: state.phone || input.phone,
-          },
-          complaintType: 'wholesale_quote',
-          complaintSeverity: 'LOW',
-          complaintConfidence: 100,
-          description: `Toptan fiyat talebi: ${products.map((p) => `${p.quantity} ${p.unit || 'KG'} ${p.product_name}`).join(', ')}. Ürün için toptan fiyat/minimum miktar tanımlı değil.`,
-          channel: input.channel,
-          sessionId,
-        });
-      } catch (e) {
-        this.logger.warn(`Toptan teklif talebi kaydedilemedi: ${(e as Error).message}`);
-      }
-      await this.patchSessionState(sessionId, { wholesaleLeadCreated: true });
-    }
+    await this.ensureWholesaleLead(
+      input,
+      sessionId,
+      `Toptan fiyat talebi: ${products.map((p) => `${p.quantity} ${p.unit || 'KG'} ${p.product_name}`).join(', ')}. Ürün için toptan fiyat/minimum miktar tanımlı değil.`,
+      state,
+    );
 
     return {
       reply: 'Toptan talebiniz oluştu, arkadaşlara yönlendirdim, teşekkür ederiz.',
@@ -2581,7 +2687,7 @@ export class AiBrainService {
   ): Promise<BrainOutput | null> {
     if (input.channel !== 'instagram') return null;
     const text = foldTr(lastMessage);
-    if (!/(indirim|iskonto|kampanya|toptan|promosyon)/i.test(text)) return null;
+    if (!/(indirim|iskonto|kampanya|promosyon)/i.test(text)) return null;
 
     const state = await this.getSessionState(sessionId);
     const products = state.products || [];
