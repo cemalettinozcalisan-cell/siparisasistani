@@ -706,7 +706,7 @@ export class AiBrainService {
     if (!parsed.reply) {
       parsed.reply = closingMessage
         ? 'Rica ederim, size iyi g\u00fcnler dilerim.'
-        : 'Buyrun efendim, size nas\u0131l yard\u0131mc\u0131 olabilirim?';
+        : 'Anlayamad\u0131m efendim, nas\u0131l yard\u0131mc\u0131 olabilirim?';
     }
     const completeName = this.isCompleteCustomerName(effectiveName);
     const nameMissing = orderFlow && !completeName && !closingMessage && !infoRequest;
@@ -1779,7 +1779,7 @@ export class AiBrainService {
     if (/(dogum|do\u011fum|birthday)/i.test(lastMessage)) return text;
     const cleaned = text
       .replace(/[^.!?\n]*(?:do[gğ]um\s+g[üu]n[üu]|do[gğ]um\s+tarih)[^.!?\n]*[.!?]?/gi, '')
-      .replace(/[ÖO]zel\s+g[üu]n[üu]n[üu]zde\s+siz[üu]\s+s[üu]rpriz\s+indirim\s+yapmak\s+isteriz[.?!]?/gi, '')
+      .replace(/[ÖO]zel\s+g[üu]n[üu]n[üu]zde\s+size\s+s[üu]rpriz\s+indirim\s+yapmak\s+isteriz[.?!]?/gi, '')
       .replace(/[,.]?\s*bu\s+arada\s+efendim[.!?]?/gi, '')
       .replace(/[,.;!?]\s*$/g, '')
       .replace(/\n{3,}/g, '\n\n')
@@ -1799,7 +1799,7 @@ export class AiBrainService {
   ): string {
     const text = String(reply || '');
     if (!orderNumber) return text;
-    if (!/(kargo|teslimat|gonderi|bugun|tamam|tesekkur)/i.test(foldTr(lastMessage))) return text;
+    if (/(yeni\s+siparis|ayri\s+siparis|baska\s+siparis)/i.test(foldTr(lastMessage))) return text;
     const cleaned = text
       .replace(/[^.!?\n]*sipari[s\u015f]iniz\s+olu[s\u015f]turuldu[^.!?\n]*[.!?]?/gi, '')
       .replace(new RegExp(`#?\\s*${orderNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi'), '')
@@ -2234,6 +2234,21 @@ export class AiBrainService {
   ): Promise<BrainOutput | null> {
     if (input.channel === 'phone' || !orderContextId) return null;
     const folded = foldTr(lastMessage).replace(/[.!?]+$/g, '').trim();
+    const negativeClose = /^(yok|hayir|gerek\s*yok|istemiyorum|baska\s*yok|baska\s*istemiyorum|tamam\s*yok)$/.test(folded);
+    if (negativeClose) {
+      return {
+        reply: 'Peki efendim, size iyi g\u00fcnler dilerim.',
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'CALLBACK',
+        sessionClosed: true,
+      };
+    }
     if (!/^(tamam|tamamdir|peki|oldu|anladim|anladim|tesekkur|tesekkurler)$/.test(folded)) return null;
 
     const lastAssistant = [...input.messages]
@@ -2267,8 +2282,9 @@ export class AiBrainService {
     const folded = foldTr(lastMessage);
     const hasQuestion = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(folded);
     const hasBirthdayInfo = /(do[g\u011f]um|birthday)/i.test(folded);
+    const hasActionRequest = /(kargo|gonder|teslimat|paket|aciliyet|bugun|isterim|istiyorum|yapin|verin|kargola|siparis)/i.test(folded);
     const farewell = /(^|\s)(tesekkur|tesekkurler|sagol|sagolun|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak|kolay\s*gelsin)\b/i.test(folded);
-    if (!farewell || hasQuestion || hasBirthdayInfo) return null;
+    if (!farewell || hasQuestion || hasBirthdayInfo || hasActionRequest) return null;
 
     const lastAssistant = [...input.messages]
       .reverse()
@@ -2441,15 +2457,10 @@ export class AiBrainService {
   ): Promise<void> {
     if (input.channel === 'phone') return;
     const text = foldTr(lastMessage);
-    const asksProductInfo = /(icerik|içerik|saklama|saklan|dana mi|dana mı|hindi|tavuk|keci|keçi|manda|ne eti|icinde|içinde)/i.test(text);
+    const asksProductInfo = /(icerik|saklama|saklan|dana mi|hindi|tavuk|keci|manda|ne eti|icinde|bagirsak|katki|katkili|dogal|sap|kasap|paket|uretim|yontem)/i.test(text);
     if (!asksProductInfo) return;
     const fallback = /(bilgim yok|bilgi veremiyorum|maalesef.*bilgi|yetkili.*iletiyorum|yetkili.*bilgi)/i.test(reply);
     if (!fallback) return;
-    if (!sessionState.productInfoFallbackAsked && !/iletiyorum/i.test(reply)) {
-      await this.patchSessionState(sessionId, { productInfoFallbackAsked: true });
-      sessionState.productInfoFallbackAsked = true;
-      return;
-    }
     await this.complaintProcessor.process({
       tenantId: input.tenantId,
       customer: {
@@ -2458,7 +2469,7 @@ export class AiBrainService {
       },
       complaintType: 'product_info',
       complaintSeverity: 'LOW',
-      description: `Ürün içeriği/saklama bilgisi talebi: "${lastMessage}"`,
+      description: `Ürün bilgisi talebi: "${lastMessage}"`,
       channel: input.channel,
       sessionId,
     });

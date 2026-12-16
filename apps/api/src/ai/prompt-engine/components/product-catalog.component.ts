@@ -67,11 +67,11 @@ export class ProductCatalogComponent {
     lines.push('- KOLI = koli bazında satılır.');
     lines.push('- TEPSI = tepsi bazında satılır. Müşteri "tepsi" derse tepsi olarak al.');
     lines.push('- PALET = palet bazında satılır. Müşteri "palet" derse palet olarak al.');
-    lines.push('- TOPLAM ALGISI: Müşteri "10 tepsi", "30 koli", "2 palet" gibi büyük miktarlar söylüyorsa TOPTAN sipariş olarak değerlendir. source="WHOLESALE" kullan.');
-    lines.push('- Müşteri perakende miktarlarda (1-5 kg, 1-2 adet gibi) source="PERAKENDE" kullan.');
-    lines.push('- Toptan müşterilerde özel fiyat varsa onu kullan, yoksa normal fiyatı kullan.');
-    lines.push('- Toptan fiyat (wholesale_price) SADECE miktar, ürünün "min toptan" değerine eşit veya büyükse uygulanır. Min değer girilmemişse büyük miktarlarda (ör. 10+ kg) uygula.');
-    lines.push('- Toptan siparişte müşteriye toptan birim fiyatı net söyle, onayını al, sonra siparişi oluştur (source="WHOLESALE").');
+    lines.push('- TOPTAN/PERAKENDE AYRIMI: Yalnızca sipariş miktarı ile ürünün "min toptan" (wholesale_min_qty) değeri karşılaştırılır. Miktar min toptan değerine eşit veya büyükse toptan fiyat uygulanır; küçükse perakende fiyat uygulanır.');
+    lines.push('- "koli", "tepsi", "palet", "sap", "toplu", "yük", "paket" gibi kelimeler tek başına toptan sebebi değildir. Büyük miktar veya bu kelimeler kullanıldı diye min toptan eşiği yok sayılmaz.');
+    lines.push('- Min toptan değeri tanımlı değilse veya miktar eşiğin altındaysa toptan fiyat uygulanmaz; müşteri toptan fiyat soruyorsa yalnızca bilgi talebi akışını kullan.');
+    lines.push('- Toptan fiyat uygulanıyorsa müşteriye toptan birim fiyatı net söyle ve onayını al.');
+    lines.push('- Ürünün "Kural" (AI Kuralı) alanındaki esnaf tarafından doğrulanmış bilgileri (eş anlamlı ürün adları, içerik, bağırsak/katkı maddesi vb.) ürün sorularında kullan.');
     lines.push('- Değişken ağırlıklı ürünlerde (sap gibi) müşteriye kesin fiyat yerine "tartımdan sonra netleşir" de.');
     lines.push('- Müşteri kg fiyatı sorarsa ürünün kg fiyatını söyle. Sap fiyatı sorarsa "ağırlık değiştiği için kg üzerinden hesaplanır" de.');
     lines.push('- Ürün bilgisi verirken SADECE ürün adı + fiyat olarak paylaş. Link, URL, web adresi, görsel, QR veya sayfa bağlantısı KESİNLİKLE paylaşMA.');

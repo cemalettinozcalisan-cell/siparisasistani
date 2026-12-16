@@ -140,20 +140,6 @@ export class InstagramService {
         // Find or create conversation
         const conv = await this.findOrCreateConversation(tenantId, igUserId, username);
 
-        const { data: recentDuplicate } = await this.supabase.db
-          .from('instagram_messages')
-          .select('id')
-          .eq('tenant_id', tenantId)
-          .eq('conversation_id', conv.id)
-          .eq('direction', 'incoming')
-          .eq('body', inboundBody)
-          .gte('created_at', new Date(Date.now() - 45_000).toISOString())
-          .limit(1);
-        if (recentDuplicate?.length) {
-          this.logger.log(`Instagram duplicate content ignored (${igUserId})`);
-          continue;
-        }
-
         void this.outbound.sendInstagramSenderAction(tenantId, igUserId, 'typing_on').catch(() => undefined);
 
         // Save incoming message
