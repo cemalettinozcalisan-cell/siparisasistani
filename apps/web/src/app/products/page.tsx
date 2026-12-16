@@ -4,8 +4,8 @@ import { useEffect, useState, useRef, useMemo } from 'react';
 import { Package, X, Sparkles, Upload, Check, Search, Download, PackageOpen, Pencil, Trash2, ShoppingBag, Layers, Infinity, AlertTriangle } from 'lucide-react';
 import { getTenantId } from '@/lib/tenant';
 
-const SALE_TYPES = ['KG', 'SAP', 'ADET', 'KOLİ', 'TEPSİ', 'PALET'];
-const SALE_LABELS: Record<string, string> = { KG: 'KG', SAP: 'Sap', ADET: 'Adet', 'KOLİ': 'Koli', 'TEPSİ': 'Tepsi', 'PALET': 'Palet' };
+const SALE_TYPES = ['KG', 'GR', 'PAKET', 'SAP', 'ADET', 'KOLİ', 'TEPSİ', 'PALET'];
+const SALE_LABELS: Record<string, string> = { KG: 'KG', GR: 'GR', PAKET: 'Paket', SAP: 'Sap', ADET: 'Adet', 'KOLİ': 'Koli', 'TEPSİ': 'Tepsi', 'PALET': 'Palet' };
 const AI_RULES_MAX_LENGTH = 1000;
 
 interface Product {
@@ -88,7 +88,10 @@ export default function ProductsPage() {
   };
 
   const toggleSaleType = (t: string) => {
-    setForm({ ...form, sale_types: form.sale_types.includes(t) ? form.sale_types.filter(s => s !== t) : [...form.sale_types, t] });
+    const next = form.sale_types.includes(t) ? form.sale_types.filter(s => s !== t) : [...form.sale_types, t];
+    let nextUnit = form.unit;
+    if (next.length === 1 && (next[0] === 'PAKET' || next[0] === 'GR')) nextUnit = next[0];
+    setForm({ ...form, sale_types: next, unit: nextUnit });
   };
 
   const buildProductBody = () => ({
@@ -110,6 +113,14 @@ export default function ProductsPage() {
 
   const handleSubmit = async () => {
     const body = buildProductBody();
+    if (!body.product_name.trim()) { alert('Ürün adı zorunludur.'); return; }
+    if (body.sale_types.includes('PAKET') && !(Number(body.avg_weight_gr) > 0)) {
+      alert('PAKET satış tipi için Paket Gramajı (gr) zorunludur.');
+      return;
+    }
+    if (body.sale_types.length === 1 && (body.sale_types[0] === 'PAKET' || body.sale_types[0] === 'GR')) {
+      body.unit = body.sale_types[0];
+    }
     if (editingProduct) {
       await fetch(`/api/products/${tid}/${editingProduct.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     } else {
@@ -341,9 +352,25 @@ export default function ProductsPage() {
                     className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Birim Fiyat (TL)</label>
+                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    Birim Fiyat (TL/{SALE_LABELS[form.unit] || form.unit})
+                  </label>
                   <input type="number" value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} placeholder="0"
                     className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    {form.unit === 'PAKET'
+                      ? '1 paket fiyatı; paket gramajını aşağıya girin.'
+                      : form.unit === 'GR'
+                        ? '1 gram fiyatı; 200 gr = 200 × bu fiyat.'
+                        : 'Seçilen birim başına fiyat.'}
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Ana Birim</label>
+                  <select value={form.unit} onChange={e => setForm({ ...form, unit: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30">
+                    {SALE_TYPES.map(t => <option key={t} value={t}>{SALE_LABELS[t] || t}</option>)}
+                  </select>
                 </div>
               </div>
 
@@ -374,6 +401,14 @@ export default function ProductsPage() {
                     <input type="number" value={form.min_weight_gr} onChange={e => setForm({ ...form, min_weight_gr: e.target.value })} placeholder="200" className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30" /></div>
                   <div><label className="block text-[10px] text-slate-400 mb-1">Max (gr)</label>
                     <input type="number" value={form.max_weight_gr} onChange={e => setForm({ ...form, max_weight_gr: e.target.value })} placeholder="300" className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30" /></div>
+                </div>
+              )}
+              {form.sale_types.includes('PAKET') && !form.variable_weight && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Paket Gramajı (gr) *</label>
+                  <input type="number" value={form.avg_weight_gr} onChange={e => setForm({ ...form, avg_weight_gr: e.target.value })} placeholder="Örn: 200"
+                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
+                  <p className="text-[10px] text-slate-400 mt-0.5">PAKET ürünlerde zorunludur; kargo ağırlığı ve paket bilgisi için kullanılır.</p>
                 </div>
               )}
 

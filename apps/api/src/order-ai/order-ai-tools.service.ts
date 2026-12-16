@@ -43,6 +43,8 @@ interface Draft {
 
 const UNIT_MAP: Record<string, string> = {
   kg: 'KG', kilogram: 'KG', kilo: 'KG', kilograms: 'KG',
+  gr: 'GR', gram: 'GR', grams: 'GR', g: 'GR',
+  paket: 'PAKET', package: 'PAKET', packet: 'PAKET',
   adet: 'ADET', tane: 'ADET', piece: 'ADET',
   koli: 'KOLI', kasa: 'KOLI',
   tepsi: 'TEPSI',
@@ -242,13 +244,15 @@ export class OrderAiToolsService {
             total = await this.orderEngine.calculateTotal({ products: d.products } as AiOrderInput, tenantId);
           } catch { /* yoksay */ }
           let quote: { subtotal: number; shipping: number; total: number; free_shipping: boolean; items: unknown[] } | null = null;
+          let hasPendingPricing = false;
           try {
             const q = await this.pricing.quote(tenantId, d.products);
             quote = { subtotal: q.subtotal, shipping: q.shipping, total: q.total, free_shipping: q.free_shipping, items: q.items };
             total = q.total;
+            hasPendingPricing = q.items.some((item) => item.pricing === 'pending');
           } catch { /* yoksay */ }
           const hasSap = d.products.some((p) => String(p.unit || '').toUpperCase() === 'SAP');
-          const pricing = hasSap ? (total > 0 ? 'estimated' : 'pending') : 'exact';
+          const pricing = hasPendingPricing ? 'pending' : hasSap ? (total > 0 ? 'estimated' : 'pending') : 'exact';
           return {
             ok: true,
             result: {

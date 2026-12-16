@@ -516,6 +516,15 @@ export class OrderEngineService {
     const unit = String(p.unit || '').toUpperCase();
     const isSap = unit === 'SAP';
 
+    if (unit === 'PAKET') {
+      const avg = Number(product?.avg_weight_gr) || 0;
+      if (!avg || !price) {
+        return { unitPrice: 0, total: 0, pricing: 'pending' };
+      }
+      const total = Math.round(price * p.quantity * 100) / 100;
+      return { unitPrice: price, total, pricing: 'exact' };
+    }
+
     if (!isSap) {
       const total = Math.round(price * p.quantity * 100) / 100;
       return { unitPrice: price, total, pricing: 'exact' };

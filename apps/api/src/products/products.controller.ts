@@ -41,6 +41,21 @@ export class ProductsController {
     if (Object.prototype.hasOwnProperty.call(body, 'ai_rules') && body.ai_rules !== null && String(body.ai_rules).length > 1000) {
       throw new BadRequestException('AI Kuralı en fazla 1000 karakter olabilir');
     }
+    if (body.sale_types !== undefined) {
+      let saleTypes: string[] = [];
+      if (Array.isArray(body.sale_types)) saleTypes = body.sale_types.map((t) => String(t).toUpperCase());
+      else if (typeof body.sale_types === 'string') {
+        try {
+          const parsed = JSON.parse(body.sale_types);
+          saleTypes = Array.isArray(parsed) ? parsed.map((t) => String(t).toUpperCase()) : [];
+        } catch {
+          saleTypes = body.sale_types.split('/').map((t) => t.trim().toUpperCase());
+        }
+      }
+      if (saleTypes.includes('PAKET') && !(Number(body.avg_weight_gr) > 0)) {
+        throw new BadRequestException('PAKET satış tipi için paket gramajı (avg_weight_gr) zorunludur');
+      }
+    }
     const { data } = await this.supabase.db
       .from('products')
       .select('*')

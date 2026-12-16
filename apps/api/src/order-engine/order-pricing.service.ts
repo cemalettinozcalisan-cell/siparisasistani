@@ -98,6 +98,19 @@ export class OrderPricingService {
     const unit = String(p.unit || '').toUpperCase();
     const quantity = Number(p.quantity) || 0;
 
+    if (unit === 'PAKET') {
+      const avg = Number(product?.avg_weight_gr) || 0;
+      if (!avg || !price) {
+        return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
+      }
+      return {
+        unit_price: price,
+        total: this.round(price * quantity),
+        weight_kg: this.roundWeight((avg / 1000) * quantity),
+        pricing: 'exact',
+      };
+    }
+
     if (unit !== 'SAP') {
       return {
         unit_price: price,
@@ -119,7 +132,7 @@ export class OrderPricingService {
     return {
       unit_price: unitPrice,
       total: this.round(unitPrice * quantity),
-      weight_kg: this.round((grams / 1000) * quantity),
+      weight_kg: this.roundWeight((grams / 1000) * quantity),
       pricing: 'estimated',
     };
   }
@@ -141,21 +154,30 @@ export class OrderPricingService {
   }
 
   private weightFromUnit(product: Record<string, unknown> | null, unit: string, quantity: number): number {
-    if (unit === 'KG' || unit === 'KILO' || unit === 'KILOGRAM') return this.round(quantity);
+    if (unit === 'KG' || unit === 'KILO' || unit === 'KILOGRAM') return this.roundWeight(quantity);
+    if (unit === 'GR' || unit === 'GRAM') return this.roundWeight(quantity / 1000);
+    if (unit === 'PAKET') {
+      const avg = Number(product?.avg_weight_gr) || 0;
+      return avg > 0 ? this.roundWeight((avg / 1000) * quantity) : 0;
+    }
     if (unit === 'SAP') {
       const avg = Number(product?.avg_weight_gr) || 0;
       const min = Number(product?.min_weight_gr) || 0;
       const max = Number(product?.max_weight_gr) || 0;
       const grams = avg > 0 ? avg : min > 0 && max > 0 ? (min + max) / 2 : min || max;
-      return grams > 0 ? this.round((grams / 1000) * quantity) : 0;
+      return grams > 0 ? this.roundWeight((grams / 1000) * quantity) : 0;
     }
     return 0;
   }
 
   private countableQuantity(p: OrderPricingProduct): number {
-    return /^(ADET|TANE|KOLI|TEPSI|PALET)$/i.test(String(p.unit || ''))
+    return /^(ADET|TANE|PAKET|KOLI|TEPSI|PALET)$/i.test(String(p.unit || ''))
       ? Number(p.quantity) || 0
       : 0;
+  }
+
+  private roundWeight(value: number): number {
+    return Math.round((Number(value) || 0) * 1000) / 1000;
   }
 
   private isFreeShipping(

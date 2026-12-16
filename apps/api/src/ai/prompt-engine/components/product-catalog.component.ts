@@ -49,6 +49,10 @@ export class ProductCatalogComponent {
           line += ` [Değişken ağırlıklı ürün: sap başına ~${avg || '?'}gr (${minW || '?'}-${maxW || '?'}gr arası)]`;
         }
       }
+      if (saleTypes.includes('PAKET')) {
+        const avg = Number(p['avg_weight_gr']) || 0;
+        if (avg > 0) line += ` [Paket: ${avg} gr]`;
+      }
 
       if (ingredients) line += ` | İçerik: ${ingredients}`;
       if (storageNote) line += ` | Saklama: ${storageNote}`;
@@ -62,6 +66,9 @@ export class ProductCatalogComponent {
     lines.push('');
     lines.push('SATIŞ KURALLARI:');
     lines.push('- KG = kilogram ile satılır. Müşteri "2 kilo" derse KG olarak al.');
+    lines.push('- GR = gram ile satılır. Ürünün fiyatı 1 gram fiyatıdır; "200 gr" derse quantity=200, unit=GR kullan.');
+    lines.push('- PAKET = paket bazında satılır. Ürünün fiyatı 1 paket fiyatıdır; paket gramajı ürünün [Paket: X gr] bilgisindedir. Müşteri "1 paket" derse quantity=1, unit=PAKET kullan.');
+    lines.push('- PAKET üründe müşteri paket gramajını söylerse (ör. 200 gr paket için "200 gr") bunu 1 PAKET olarak anla; katları da paket adedine çevir. Gramaj pakete uymuyorsa uydurma, açıkla.');
     lines.push('- SAP = adet ile satılır, her bir sapın ağırlığı değişebilir. Müşteri "2 sap" derse adet olarak al.');
     lines.push('- ADET = tek tek satılır. Müşteri "5 tane" derse adet olarak al.');
     lines.push('- KOLI = koli bazında satılır.');
@@ -77,7 +84,7 @@ export class ProductCatalogComponent {
     lines.push('- Ürün bilgisi verirken SADECE ürün adı + fiyat olarak paylaş. Link, URL, web adresi, görsel, QR veya sayfa bağlantısı KESİNLİKLE paylaşMA.');
     lines.push('- Her ürünün birden çok satış tipi olabilir. Müşterinin söylediği birime göre satış tipini belirle.');
 
-    lines.push('- KG/ADET/KOLI/TEPSI/PALET: toplam KESIN; "yaklasik" deme.');
+    lines.push('- KG/GR/PAKET/ADET/KOLI/TEPSI/PALET: toplam KESIN; "yaklasik" deme.');
     lines.push('- SAP: panelde avg/min/max gramaj varsa ortalama/tahmini fiyat; yoksa tutar soyleme, kesin tutar tartimdan sonra.');
     return lines.join('\n');
   }

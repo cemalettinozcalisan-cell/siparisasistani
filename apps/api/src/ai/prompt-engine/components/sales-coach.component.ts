@@ -134,7 +134,7 @@ export class SalesCoachComponent {
       '"• Teslimat: [adres]"',
       '"• Odeme: [yontem]"',
       '"• Kargo: ucretsiz" (veya "• Kargo: [X] TL")',
-      '"Toplam: [tutar] TL" (KG/ADET/KOLI/TEPSI/PALET icin kesin; SAP icin panelde gramaj varsa tahmini, yoksa tutar soyleme)',
+      '"Toplam: [tutar] TL" (KG/GR/PAKET/ADET/KOLI/TEPSI/PALET icin kesin; SAP icin panelde gramaj varsa tahmini, yoksa tutar soyleme)',
       '',
       'FIYAT: Panelden gelir. AI fiyat uydurmaz.',
       'KG/sabit birim: "[fiyat] TL/kg, [miktar] kg = [tutar] TL." Toplam KESIN; "yaklasik" deme.',
