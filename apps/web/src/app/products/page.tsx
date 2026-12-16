@@ -6,6 +6,7 @@ import { getTenantId } from '@/lib/tenant';
 
 const SALE_TYPES = ['KG', 'SAP', 'ADET', 'KOLİ', 'TEPSİ', 'PALET'];
 const SALE_LABELS: Record<string, string> = { KG: 'KG', SAP: 'Sap', ADET: 'Adet', 'KOLİ': 'Koli', 'TEPSİ': 'Tepsi', 'PALET': 'Palet' };
+const AI_RULES_MAX_LENGTH = 1000;
 
 interface Product {
   id: string; product_name: string; category: string; price: number; unit: string;
@@ -442,12 +443,15 @@ export default function ProductsPage() {
               <div>
                 <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   <Sparkles size={14} className="inline mr-1 text-violet-500" />
-                  AI Kuralı
+                  AI Kuralı / Ürün Bilgileri
                 </label>
-                <div className="relative">
-                  <Sparkles size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-violet-400" />
-                  <input value={form.ai_rules} onChange={e => setForm({ ...form, ai_rules: e.target.value })} placeholder="Örn: Sap ağırlığı değişir, net fiyat tartımdan sonra"
-                    className="w-full pl-9 pr-3 py-2 border border-violet-200 dark:border-violet-800 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/30" />
+                <textarea value={form.ai_rules} onChange={e => setForm({ ...form, ai_rules: e.target.value })}
+                  rows={4} maxLength={AI_RULES_MAX_LENGTH}
+                  placeholder="Örn: Sap sucuk, kasap sucuk ve normal sucuk aynı Kangal Sucuk’tur. Doğal bağırsak kullanılır; katkı maddesi yoktur."
+                  className="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/30 resize-y" />
+                <div className="flex items-center justify-between gap-2 mt-0.5">
+                  <p className="text-[10px] text-slate-400">Esnafın doğruladığı kısa ürün bilgileri; AI müşteri sorularında bu alanı kullanır. Alt alta birkaç kısa cümle yazabilirsiniz.</p>
+                  <span className="text-[10px] text-slate-400 shrink-0">{form.ai_rules.length}/{AI_RULES_MAX_LENGTH}</span>
                 </div>
               </div>
             </div>

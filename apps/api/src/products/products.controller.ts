@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Param, Body, Res } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Put, Delete, Param, Body, Res } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
 import { TimelineService } from '../timeline/timeline.service';
 import { Response } from 'express';
@@ -38,6 +38,9 @@ export class ProductsController {
       'avg_weight_gr', 'min_weight_gr', 'max_weight_gr', 'ai_rules', 'min_order_qty',
       'wholesale_price', 'wholesale_min_qty', 'track_stock', 'stock_qty', 'min_stock_qty', 'active',
     ]);
+    if (Object.prototype.hasOwnProperty.call(body, 'ai_rules') && body.ai_rules !== null && String(body.ai_rules).length > 1000) {
+      throw new BadRequestException('AI Kuralı en fazla 1000 karakter olabilir');
+    }
     const { data } = await this.supabase.db
       .from('products')
       .select('*')
