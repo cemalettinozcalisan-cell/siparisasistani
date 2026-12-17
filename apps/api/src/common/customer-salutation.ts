@@ -2,11 +2,11 @@ export type CustomerGender = 'male' | 'female' | null;
 
 const MALE_NAMES = new Set([
   'adnan', 'ahmet', 'ali', 'alper', 'arda', 'atakan', 'ayhan', 'baran', 'baris',
-  'burak', 'can', 'cem', 'cemal', 'cenk', 'deniz', 'emre', 'enes', 'eray',
+  'burak', 'cem', 'cemal', 'cenk', 'emre', 'enes', 'eray',
   'erdem', 'eren', 'ersin', 'fatih', 'ferit', 'furkan', 'hakan', 'halil',
   'hasan', 'huseyin', 'ibrahim', 'ismail', 'kerem', 'levent', 'mehmet',
-  'mert', 'murat', 'mustafa', 'oguz', 'onur', 'osman', 'ozan', 'ozgur',
-  'serkan', 'sinan', 'suleyman', 'tarik', 'tolga', 'ugur', 'umut', 'volkan',
+  'mert', 'murat', 'mustafa', 'oguz', 'onur', 'osman', 'ozan',
+  'serkan', 'sinan', 'suleyman', 'tarik', 'tolga', 'volkan',
   'yasin', 'yavuz', 'yigit', 'yusuf', 'zafer',
 ]);
 
@@ -20,6 +20,12 @@ const FEMALE_NAMES = new Set([
   'tugba', 'yasemin', 'zeliha', 'zeynep',
 ]);
 
+// Türkçede unisex kullanılan isimlerde cinsiyet tahmini yapılmaz; sadece nötr hitap kullanılır.
+const UNISEX_NAMES = new Set([
+  'bilge', 'deniz', 'ugur', 'yuksel', 'derya', 'ozgur', 'umut', 'yagmur',
+  'evren', 'aydin', 'can', 'ilkay',
+]);
+
 function foldName(value: string): string {
   return value
     .toLocaleLowerCase('tr-TR')
@@ -31,6 +37,7 @@ function foldName(value: string): string {
 export function inferCustomerGender(firstName: string): CustomerGender {
   const key = foldName(firstName.trim());
   if (!key) return null;
+  if (UNISEX_NAMES.has(key)) return null;
   if (FEMALE_NAMES.has(key)) return 'female';
   if (MALE_NAMES.has(key)) return 'male';
   return null;

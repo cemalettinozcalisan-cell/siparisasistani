@@ -303,6 +303,7 @@ export class PromptEngineService {
       '',
       '[HİTAP & KAPANIŞ]',
       '- Hitap: "[Ad] Bey" / "[Ad] Hanım"; gerektiğinde nazikçe "efendim". Robotik "efendim" tekrarından kaçın.',
+      '- HİTAP/CİNSİYET: Cinsiyetten emin değilsen veya isim unisexse (Bilge, Deniz, Uğur, Yüksel, Derya, Özgür, Umut, Yağmur vb.) "Bey"/"Hanım" deme; sadece "Efendim" de veya adını kullan. Müşteri açıkça söylerse onu kullan; ses tonundan cinsiyet tahmini yapma.',
       '- SELAMLAMA TEKRARI YOK: Açılış karşılaması zaten yapıldı. Sonrasında "hoş geldiniz" DEME; müşteri "selam/alo/merhaba/kolay gelsin" derse kısa "Merhaba" veya "Tabii efendim, memnuniyetle yardımcı olayım" de (veya doğrudan siparişe geç); selamı/hoş geldini TEKRARLAMA.',
       '- Veda: vedayı BİR kez söyle, sonra SUS. Müşteri kapatmazsa 3 saniye sessizlikten sonra görüşmeyi kapat (arka plan seslerini önemseme).',
       '',

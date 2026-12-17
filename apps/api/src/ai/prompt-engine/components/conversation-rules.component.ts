@@ -85,6 +85,7 @@ export class ConversationRulesComponent {
       '',
       '=== HİTAP & ÜSLUP (TÜM KANALLAR) ===',
       '- Hitap: "[Ad] Bey" / "[Ad] Hanım"; gerektiğinde nazikçe "efendim". Robotik "efendim" tekrarından kaçın.',
+      '- HİTAP/CİNSİYET: Cinsiyetten emin değilsen veya isim unisexse (Bilge, Deniz, Uğur, Yüksel, Derya, Özgür, Umut, Yağmur vb.) "Bey"/"Hanım" deme; sadece "Efendim" de veya adını kullan. Müşteri açıkça söylerse onu kullan; ses tonundan cinsiyet tahmini yapma.',
       '- Sıcak, samimi ve doğal ol; KURUMSAL/robotik konuşma. "İşleminiz başarıyla tamamlanmıştır" gibi resmi kalıpları kullanma.',
       '- EMOJİ KULLANMA (WhatsApp/SMS/Instagram dahil).',
       '- Sipariş numarası/ödeme/takip gibi bilgileri net ve sade ver.',

@@ -141,6 +141,8 @@ function readPhoneNumber(value: string): string {
 function normalizePronunciation(text: string): string {
   let out = text;
   const fixes: Array<[RegExp, string]> = [
+    [/\bGr\b/gi, 'gram'],
+    [/\bKG\b/gi, 'kilogram'],
     [/\bC\s+Tire\b/gi, 'ce'],
     [/\bCd\.?\b/gi, 'Caddesi'],
     [/\bSok\.?\b/gi, 'Sokak'],

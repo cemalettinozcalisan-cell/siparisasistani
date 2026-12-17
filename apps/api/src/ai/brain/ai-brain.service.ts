@@ -2287,12 +2287,12 @@ export class AiBrainService {
     if (input.channel === 'phone') return null;
     const folded = foldTr(lastMessage);
     // Ödeme linki/QR istekleri mevcut ödeme akışına gider; bu handler karışmaz.
-    const paymentContext = /(odeme|oder|pay|havale|iban|paytr|iyzico|kapida|kredi\s*karti|qr)/i.test(folded);
+    const paymentContext = /\b(odeme|odemek|oder|pay|havale|iban|paytr|iyzico|kapida|qr)\b|kredi\s*karti/i.test(folded);
     if (paymentContext) return null;
 
     const imageRequest = /(gorsel|fotograf|resim|\bfoto\b|\bkatalog\b)/i.test(folded);
     const websiteQuestion = /(web\s*siteniz|web\s*sayfaniz|web\s*adresiniz|web\s*sitesi\b|siteniz\s*(var|nedir)|site\s*adresiniz|internet\s*siteniz)/i.test(folded);
-    const otherLinkRequest = /(link|url|web\s*adresi|site\s*adresi|sayfa\s*baglant|baglanti|www\.)/i.test(folded);
+    const otherLinkRequest = /\b(link|url|linki|linkini|linkler)\b|web\s*adresi|site\s*adresi|sayfa\s*baglant|baglanti|www\./i.test(folded);
     if (!imageRequest && !websiteQuestion && !otherLinkRequest) return null;
 
     const url = normalizeWebsiteUrl(settings?.website_url);
