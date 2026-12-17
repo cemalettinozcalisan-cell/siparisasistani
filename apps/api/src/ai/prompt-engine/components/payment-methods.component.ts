@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { SupabaseService } from '../../../common/supabase.client';
+import { normalizeWebsiteUrl } from '../../../common/website';
 import { PromptContext } from '../prompt-engine.service';
 
 @Injectable()
@@ -11,7 +12,7 @@ export class PaymentMethodsComponent {
       .from('settings')
       .select('payment_paytr, payment_iyzico, payment_website, website_url')
       .eq('tenant_id', ctx.tenantId)
-      .single();
+      .maybeSingle();
 
     const { data: tenant } = await this.supabase.db
       .from('tenants')
@@ -19,20 +20,26 @@ export class PaymentMethodsComponent {
       .eq('id', ctx.tenantId)
       .single();
 
-    // Check COD setting
-    const { data: codSettings } = await this.supabase.db
+    // Tenant ayarları web sitesi URL'si ve ödeme bayrağı için kanonik kaynaktır.
+    const { data: tsSettings } = await this.supabase.db
       .from('tenant_settings')
-      .select('cash_on_delivery_enabled')
+      .select('payment_website, website_url, cash_on_delivery_enabled')
       .eq('tenant_id', ctx.tenantId)
       .maybeSingle();
+    const codSettings = tsSettings as { cash_on_delivery_enabled?: boolean } | null;
+    const websiteEnabled = tsSettings
+      ? tsSettings.payment_website === true
+      : settings?.payment_website === true;
+    const websiteUrl = normalizeWebsiteUrl(tsSettings?.website_url)
+      || normalizeWebsiteUrl(settings?.website_url);
 
     const methods: string[] = [];
 
     if (tenant?.iban) {
       methods.push(`- IBAN (Havale/EFT): ${tenant.iban}`);
     }
-    if (settings?.payment_website) {
-      methods.push(`- Web Sitesi (Kredi Kartı): ${settings.website_url || ''}`);
+    if (websiteEnabled) {
+      methods.push(`- Web Sitesi (Kredi Kartı): ${websiteUrl || 'Adres tanımlı değil'}`);
     }
     if (settings?.payment_paytr) {
       methods.push('- Kredi Kartı (PayTR)');

@@ -225,13 +225,43 @@ export class OrderAiToolsService {
           const rawKey = normName(product_name);
           const hasType = /kangal|sap|acısız|acisiz|acılı|acili|normal|dana|parmak|kuzu|ceviz|isot|bahar/.test(rawKey);
           if (rawKey === 'sucuk' || (rawKey.includes('sucuk') && !hasType)) {
-            return { ok: false, error: 'Sucuk çeşidi belirtilmedi. Müşteriye hangi çeşit olduğunu sor (kangal, sap, acısız veya normal).' };
+            return { ok: false, error: 'Sucuk çeşidi belirtilmedi. Müşteriye hangi çeşit olduğunu sor (ör. kangal, dana parmak, acılı parmak). Müşteri sap istemedikçe sap seçeneklerini önerme.' };
           }
-          // Ürün alias'ları: sap/acısız/normal/kangal sucuk -> kanonik ürün (örn. Kangal Sucuk).
+          // Ürün alias'ları: acısız/normal/kangal sucuk -> kanonik ürün (örn. Kangal Sucuk).
           try {
             const resolved = await this.aliasEngine.resolve(tenantId, product_name);
             if (resolved.matched && resolved.confidence >= 85) product_name = resolved.productName;
           } catch { /* yoksay */ }
+          // Panelde tanımlı satış tiplerini kontrol et: yanlış birimle fiyat hesaplanmasını engelle.
+          try {
+            const { data: productRows } = await this.supabase.db
+              .from('products')
+              .select('product_name, sale_types')
+              .eq('tenant_id', tenantId)
+              .eq('active', true)
+              .is('deleted_at', null)
+              .eq('product_name', product_name)
+              .limit(1);
+            const productRow = (productRows || [])[0] as { product_name?: string; sale_types?: unknown } | undefined;
+            if (productRow) {
+              const rawSaleTypes = productRow.sale_types;
+              const saleTypes: string[] = typeof rawSaleTypes === 'string'
+                ? (() => { try { const p = JSON.parse(rawSaleTypes); return Array.isArray(p) ? p.map((v) => String(v).toUpperCase()) : []; } catch { return []; } })()
+                : Array.isArray(rawSaleTypes) ? rawSaleTypes.map((v) => String(v).toUpperCase()) : [];
+              if (saleTypes.length && !saleTypes.includes(unit)) {
+                if (unit === 'SAP') {
+                  return {
+                    ok: false,
+                    error: `"${product_name}" için SAP satış tipi tanımlı değil. Paneldeki sap sucuk seçeneklerini kullan veya müşteriye KG/PAKET gibi tanımlı birim öner.`,
+                  };
+                }
+                return {
+                  ok: false,
+                  error: `"${product_name}" için ${unit} satış tipi tanımlı değil. Kullanılabilir birim(ler): ${saleTypes.join(', ')}. Müşteriden bu birimlerden birini isteyin.`,
+                };
+              }
+            }
+          } catch { /* doğrulama başarısızsa mevcut akış devam etsin */ }
           // UPSERT (idempotent): anahtar = normalize ürün adı + birim. Eşleşirse miktarı güncelle,
           // eşleşmezse yeni satır ekle. Böylece toparlanma/retry çift satır oluşturmaz, düzeltmeler doğal çalışır.
           const itemKey = normName(product_name) + '|' + unit;

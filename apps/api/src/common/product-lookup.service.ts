@@ -20,6 +20,7 @@ export class ProductLookupService {
       .select('*')
       .eq('tenant_id', tenantId)
       .eq('active', true)
+      .is('deleted_at', null)
       .order('product_name');
 
     const rows = (data || []) as Record<string, unknown>[];
@@ -57,6 +58,7 @@ export class ProductLookupService {
       .select('*')
       .eq('tenant_id', tenantId)
       .eq('active', true)
+      .is('deleted_at', null)
       .eq('product_name', clean)
       .order('price', { ascending: true })
       .limit(1);
@@ -67,6 +69,7 @@ export class ProductLookupService {
       .select('*')
       .eq('tenant_id', tenantId)
       .eq('active', true)
+      .is('deleted_at', null)
       .ilike('product_name', `%${clean}%`)
       .order('price', { ascending: true })
       .limit(1);

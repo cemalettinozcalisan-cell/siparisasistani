@@ -30,11 +30,12 @@ const ORDER_TOOL: any = {
     'confirm_order {} (musteri ACIKCA onaylayinca), ' +
     'send_payment_info {} (havale/IBAN ve siparis bilgisini WhatsApp ile gonder; IBAN i tek tek OKUMA). ' +
     'Ayrica: escalate {} (insana devret), sleep {} (görusmeyi kapat). ' +
+    'report_issue {type, description, severity} (musteri talep/şikayet veya görsel/SAP talebi; panel talebi açar). ' +
     'Kullanici onaylamadan confirm_order CAGIRMA. Bilgi eksikse once sor.',
   parameters: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'set_customer|add_item|set_address|set_payment|set_invoice|confirm_order|send_payment_info|cancel_order|escalate|sleep' },
+      action: { type: 'string', description: 'set_customer|add_item|set_address|set_payment|set_invoice|confirm_order|send_payment_info|report_issue|cancel_order|escalate|sleep' },
       args: { type: 'object', description: 'Araç parametreleri' },
     },
     required: ['action'],

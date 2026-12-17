@@ -15,6 +15,7 @@ import { parseBirthday, parseBirthdayIntent } from '../order-normalize';
 import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './whatsapp-order';
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
+import { normalizeWebsiteUrl } from '../../common/website';
 import { customerSalutation } from '../../common/customer-salutation';
 import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
 
@@ -76,12 +77,98 @@ interface BrainSessionState {
   orderTargetId?: string | null;
   freeShippingUpsellSuggested?: boolean;
   productInfoFallbackAsked?: boolean;
+  productImageRequestAsked?: boolean;
+  productImageTicketCreated?: boolean;
+  websiteRequestAsked?: boolean;
+  websiteTicketCreated?: boolean;
+  sapMissingAsked?: boolean;
+  sapMissingTicketCreated?: boolean;
   wholesaleLeadCreated?: boolean;
   wholesaleInfoPending?: boolean;
   savedAddress?: string;
   savedCity?: string;
   addressConfirmationPending?: boolean;
   savedAddressRejected?: boolean;
+}
+
+const NAME_TOKEN_REGEX = /^[A-Za-zÇĞİÖŞÜçğıöşü]+(?:['’\-][A-Za-zÇĞİÖŞÜçğıöşü]+)?$/;
+const SALUTATION_WORDS = new Set(['bey', 'hanim', 'hanım', 'efendim']);
+const NAME_STOP_WORDS = new Set([
+  'apartman', 'apartmani', 'apartmanı', 'mahalle', 'mahallesi', 'sokak', 'sokagi', 'sokağı',
+  'cadde', 'caddesi', 'bulvar', 'bulvari', 'bulvarı', 'site', 'sitesi', 'blok', 'kat', 'daire',
+  'kapi', 'kapı', 'no', 'ilce', 'ilçe', 'il', 'sehir', 'şehir', 'adres', 'adresi', 'kargo',
+  'kargoya', 'kargola', 'siparis', 'sipariş', 'siparisi', 'siparişi', 'siparisin', 'siparişin',
+  'istiyorum', 'istiyoruz', 'istemiyorum', 'almak', 'alacagim', 'alacağım', 'ver', 'verin',
+  'gonder', 'gönder', 'gonderin', 'gönderin', 'lutfen', 'lütfen', 'kg', 'kilo', 'kilogram',
+  'gram', 'gr', 'adet', 'tane', 'paket', 'sap', 'sucuk', 'pastirma', 'pastırma', 'kavurma',
+  'kangal', 'dana', 'acili', 'acılı', 'acisiz', 'acısız', 'pilic', 'piliç', 'peynir', 'kaymak',
+  'fiyat', 'tutar', 'toplam', 'kac', 'kaç', 'para', 'ne', 'kadar', 'nedir', 'nasil', 'nasıl',
+  'nerede', 'hangi', 'merhaba', 'selam', 'tesekkur', 'teşekkür', 'tesekkurler', 'teşekkürler',
+  'tamam', 'tamamdir', 'tamamdır', 'evet', 'hayir', 'hayır', 'yok', 'var', 'mi', 'mu', 'musun',
+  'misin', 'miyim', 'icin', 'için', 'bir', 'bu', 'su', 'şu', 've', 'ile', 'ama', 'cok', 'çok',
+  'daha', 'en', 'de', 'da', 'ki', 'bey', 'hanim', 'hanım', 'efendim', 'degil', 'değil',
+]);
+
+function foldNameKey(value: string): string {
+  return foldTr(value).replace(/[^a-z]/g, '');
+}
+
+function isNameToken(token: string): boolean {
+  const clean = String(token || '').trim();
+  if (!clean || clean.length < 2) return false;
+  if (!NAME_TOKEN_REGEX.test(clean)) return false;
+  return !NAME_STOP_WORDS.has(foldNameKey(clean));
+}
+
+function titleCaseTr(value: string): string {
+  return String(value || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => {
+      const lower = token.toLocaleLowerCase('tr-TR');
+      return lower.charAt(0).toLocaleUpperCase('tr-TR') + lower.slice(1);
+    })
+    .join(' ');
+}
+
+function validNameTokens(value: string): string[] {
+  return String(value || '').trim().split(/\s+/).filter(Boolean).filter((t) => isNameToken(t));
+}
+
+function extractFullNameCandidate(message: string): string | null {
+  const cleaned = String(message || '')
+    .trim()
+    .replace(/^[\s"'“”‘’]+|[\s"'“”‘’.,!;:]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!cleaned || /[\d?]/.test(cleaned) || /https?:\/\/|www\.|@/i.test(cleaned)) return null;
+  const tokens = cleaned.split(/\s+/);
+  if (tokens.length < 2 || tokens.length > 4) return null;
+  if (!tokens.every(isNameToken)) return null;
+  return titleCaseTr(tokens.join(' '));
+}
+
+function extractSingleNameCandidate(message: string): string | null {
+  const cleaned = String(message || '')
+    .trim()
+    .replace(/^[\s"'“”‘’]+|[\s"'“”‘’.,!;:]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!cleaned || /\s/.test(cleaned) || /[\d?]/.test(cleaned) || /https?:\/\/|www\.|@/i.test(cleaned)) return null;
+  if (!isNameToken(cleaned)) return null;
+  return titleCaseTr(cleaned);
+}
+
+function parseSaleTypes(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((v) => String(v).toUpperCase());
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map((v) => String(v).toUpperCase()) : [];
+    } catch {
+      return raw.split('/').map((v) => v.trim().toUpperCase()).filter(Boolean);
+    }
+  }
+  return [];
 }
 
 export interface CallSummary {
@@ -251,6 +338,12 @@ export class AiBrainService {
       sessionState.freeShippingUpsellSuggested = false;
       sessionState.wholesaleLeadCreated = false;
       sessionState.wholesaleInfoPending = false;
+      sessionState.productImageRequestAsked = false;
+      sessionState.productImageTicketCreated = undefined;
+      sessionState.websiteRequestAsked = false;
+      sessionState.websiteTicketCreated = undefined;
+      sessionState.sapMissingAsked = false;
+      sessionState.sapMissingTicketCreated = undefined;
       sessionState.addressConfirmationPending = false;
       sessionState.savedAddress = undefined;
       sessionState.savedCity = undefined;
@@ -269,6 +362,12 @@ export class AiBrainService {
         freeShippingUpsellSuggested: false,
         wholesaleLeadCreated: false,
         wholesaleInfoPending: false,
+        productImageRequestAsked: false,
+        productImageTicketCreated: undefined,
+        websiteRequestAsked: false,
+        websiteTicketCreated: undefined,
+        sapMissingAsked: false,
+        sapMissingTicketCreated: undefined,
         addressConfirmationPending: false,
         savedAddress: undefined,
         savedCity: undefined,
@@ -358,6 +457,25 @@ export class AiBrainService {
 
     const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
     if (pendingIbanReply) return pendingIbanReply;
+
+    const infoOrLinkReply = await this.maybeHandleInfoOrLinkRequest(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      settings,
+      duplicateWarning,
+    );
+    if (infoOrLinkReply) return infoOrLinkReply;
+
+    const missingSapReply = await this.maybeHandleMissingSapRequest(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      duplicateWarning,
+    );
+    if (missingSapReply) return missingSapReply;
 
     const wholesaleInfoReply = await this.maybeHandleWholesaleInfoRequest(
       input,
@@ -555,7 +673,26 @@ export class AiBrainService {
         quantity: Number(p.quantity) || 0,
         unit: p.unit,
       }));
-    const effectiveName = String(rawCustomer.name || sessionState.customerName || '').trim();
+    const nameRepair = input.channel === 'phone'
+      ? null
+      : this.repairCustomerName(rawCustomer.name, sessionState.customerName, lastMessage);
+    const effectiveName = String(
+      nameRepair?.name
+      || rawCustomer.name
+      || sessionState.customerName
+      || '',
+    ).trim();
+    if (nameRepair?.repaired && effectiveName) {
+      this.logger.log(
+        `Customer name repaired (${nameRepair.reason}): raw="${String(rawCustomer.name || '')}" session="${String(sessionState.customerName || '')}" -> "${effectiveName}"`,
+      );
+      (parsed as unknown as Record<string, unknown>).nameRepair = {
+        raw: String(rawCustomer.name || ''),
+        session: String(sessionState.customerName || ''),
+        repaired: effectiveName,
+        reason: nameRepair.reason,
+      };
+    }
     const effectivePhone = String(rawCustomer.phone || input.phone || sessionState.phone || '').trim();
     const effectiveCustomer = {
       ...(parsed.customer || {}),
@@ -632,7 +769,8 @@ export class AiBrainService {
         )
       : [];
 
-    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || (input.channel === 'instagram' && effectivePhone)) {
+    const nameChanged = !!effectiveName && effectiveName !== String(sessionState.customerName || '').trim();
+    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || (input.channel === 'instagram' && effectivePhone)) {
       await this.patchSessionState(sessionId, {
         ...(businessConfirmed ? { businessConfirmed: true } : {}),
         ...(companyName ? { companyName } : {}),
@@ -649,6 +787,7 @@ export class AiBrainService {
         ...(sessionState.savedAddress ? { savedAddress: sessionState.savedAddress } : {}),
         ...(sessionState.savedCity ? { savedCity: sessionState.savedCity } : {}),
       });
+      if (effectiveName) sessionState.customerName = effectiveName;
     }
 
     const savedAddressReply = await this.maybePromptSavedAddress(
@@ -712,7 +851,10 @@ export class AiBrainService {
     const nameMissing = orderFlow && !completeName && !closingMessage && !infoRequest;
     if (nameMissing) {
       parsed.confirmed = false;
-      parsed.reply = 'Sipari\u015fi tamamlayabilmem i\u00e7in ad\u0131n\u0131z\u0131 ve soyad\u0131n\u0131z\u0131 \u00f6\u011frenebilir miyim?';
+      const lastAskedName = /(ad[ıi]n[ıi]z[ıi].*soyad[ıi]n[ıi]z[ıi]|ad[ıi]n[ıi]z[ıi]\s+ve\s+soyad[ıi]n[ıi]z[ıi])/i.test(lastAssistantText);
+      parsed.reply = lastAskedName
+        ? 'Soyadınızı da alabilir miyim?'
+        : 'Siparişi tamamlayabilmem için adınızı ve soyadınızı öğrenebilir miyim?';
     }
     const addressBlocked = orderFlow && completeName && !nameMissing && !addressComplete && !closingMessage && !infoRequest;
     if (addressBlocked) {
@@ -1731,12 +1873,119 @@ export class AiBrainService {
     return !!(data && data.length > 0);
   }
 
+  private repairCustomerName(
+    rawName: unknown,
+    sessionName: unknown,
+    lastMessage: string,
+  ): { name: string; repaired: boolean; reason?: string } {
+    const rawClean = String(rawName ?? '').trim();
+    const sessionClean = String(sessionName ?? '').trim();
+    const rawComplete = this.isCompleteCustomerName(rawClean);
+    const sessionComplete = this.isCompleteCustomerName(sessionClean);
+
+    // Açık düzeltme ("soyadım Yılmaz", "adım Mehmet") tam ad veya mevcut adı tamamlar.
+    const correction = this.extractNameCorrection(lastMessage, sessionComplete ? sessionClean : rawClean);
+    if (correction) {
+      return {
+        name: correction,
+        repaired: correction !== titleCaseTr(rawClean),
+        reason: 'explicit-correction',
+      };
+    }
+
+    // Model tam ad döndürdüyse ona güven; ancak başka bir tam adı ezme.
+    if (rawComplete) {
+      return { name: titleCaseTr(rawClean), repaired: titleCaseTr(rawClean) !== rawClean };
+    }
+
+    // Oturumda tam ad varsa ve model yalnızca ilk adı döndürdüyse tam adı koru.
+    if (sessionComplete) {
+      return { name: titleCaseTr(sessionClean), repaired: false };
+    }
+
+    const rawTokens = validNameTokens(rawClean);
+    const sessionTokens = validNameTokens(sessionClean);
+    const baseTokens = rawTokens.length ? rawTokens : sessionTokens;
+
+    // "Arif unlutepe" gibi tam ad mesajı: model yalnızca "Arif" döndürdüyse onar.
+    const fullCandidate = extractFullNameCandidate(lastMessage);
+    if (fullCandidate) {
+      const candidateTokens = validNameTokens(fullCandidate);
+      if (candidateTokens.length >= 2) {
+        const sameFirst = !baseTokens.length
+          || candidateTokens[0].toLocaleLowerCase('tr-TR') === baseTokens[0].toLocaleLowerCase('tr-TR');
+        if (sameFirst || rawTokens.length <= 1) {
+          return {
+            name: fullCandidate,
+            repaired: titleCaseTr(rawClean) !== fullCandidate,
+            reason: sameFirst ? 'full-name-candidate' : 'full-name-override-partial',
+          };
+        }
+      }
+    }
+
+    // "Arif" sonra "Unlutepe" gibi tek kelimelik soyadı tamamlaması.
+    const singleCandidate = extractSingleNameCandidate(lastMessage);
+    if (singleCandidate && baseTokens.length === 1) {
+      const first = baseTokens[0];
+      if (foldNameKey(first) !== foldNameKey(singleCandidate)) {
+        return {
+          name: titleCaseTr(`${first} ${singleCandidate}`),
+          repaired: true,
+          reason: 'surname-completed',
+        };
+      }
+    }
+
+    const fallback = baseTokens.length
+      ? titleCaseTr(baseTokens.join(' '))
+      : titleCaseTr(rawClean || sessionClean);
+    return {
+      name: fallback,
+      repaired: !!fallback && fallback !== titleCaseTr(rawClean) && fallback !== titleCaseTr(sessionClean),
+      reason: fallback !== titleCaseTr(rawClean) ? 'normalized' : undefined,
+    };
+  }
+
+  private extractNameCorrection(message: string, existingName: unknown): string | null {
+    const text = String(message || '').trim();
+    if (!text) return null;
+    const existingTokens = validNameTokens(String(existingName || ''));
+
+    const combined = text.match(
+      /(?:ad[ıi]m|ismim)\s+([A-Za-zÇĞİÖŞÜçğıöşü'’-]+)\s+(?:soyad[ıi]m|soyismim)\s+([A-Za-zÇĞİÖŞÜçğıöşü'’-]+)/i,
+    );
+    if (combined && isNameToken(combined[1]) && isNameToken(combined[2])) {
+      return titleCaseTr(`${combined[1]} ${combined[2]}`);
+    }
+
+    const surname = text.match(
+      /(?:soyad[ıi]m[ıi]?|soyismim)\s*[:=]?\s*([A-Za-zÇĞİÖŞÜçğıöşü'’-]+)/i,
+    );
+    if (surname && isNameToken(surname[1])) {
+      const first = existingTokens[0];
+      if (first) return titleCaseTr(`${first} ${surname[1]}`);
+    }
+
+    const firstMatch = text.match(
+      /(?:ad[ıi]m|ismim)\s*[:=]?\s*([A-Za-zÇĞİÖŞÜçğıöşü'’-]+)(?:\s+([A-Za-zÇĞİÖŞÜçğıöşü'’-]+))?/i,
+    );
+    if (firstMatch && isNameToken(firstMatch[1])) {
+      const second = firstMatch[2] && isNameToken(firstMatch[2]) ? firstMatch[2] : '';
+      if (second) return titleCaseTr(`${firstMatch[1]} ${second}`);
+      if (existingTokens.length >= 2) {
+        return titleCaseTr(`${firstMatch[1]} ${existingTokens[existingTokens.length - 1]}`);
+      }
+      return titleCaseTr(firstMatch[1]);
+    }
+
+    return null;
+  }
+
   private isCompleteCustomerName(name?: string): boolean {
-    const parts = String(name || '')
-      .trim()
-      .split(/\s+/)
-      .filter((part) => part && !/^(bey|han[ıi]m|efendim)$/i.test(part));
-    return parts.length >= 2;
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 2) return false;
+    return parts.every((part) => isNameToken(part));
   }
 
   private phoneVariants(phone: string): string[] {
@@ -2027,6 +2276,189 @@ export class AiBrainService {
    * Toptan fiyat bilgi talebini karşılar: miktarı toplar ve panele talep açar.
    * Telefon akışı etkilenmez.
    */
+  private async maybeHandleInfoOrLinkRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    settings: Record<string, unknown> | null | undefined,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const folded = foldTr(lastMessage);
+    // Ödeme linki/QR istekleri mevcut ödeme akışına gider; bu handler karışmaz.
+    const paymentContext = /(odeme|oder|pay|havale|iban|paytr|iyzico|kapida|kredi\s*karti|qr)/i.test(folded);
+    if (paymentContext) return null;
+
+    const imageRequest = /(gorsel|fotograf|resim|\bfoto\b|\bkatalog\b)/i.test(folded);
+    const websiteQuestion = /(web\s*siteniz|web\s*sayfaniz|web\s*adresiniz|web\s*sitesi\b|siteniz\s*(var|nedir)|site\s*adresiniz|internet\s*siteniz)/i.test(folded);
+    const otherLinkRequest = /(link|url|web\s*adresi|site\s*adresi|sayfa\s*baglant|baglanti|www\.)/i.test(folded);
+    if (!imageRequest && !websiteQuestion && !otherLinkRequest) return null;
+
+    const url = normalizeWebsiteUrl(settings?.website_url);
+    const base = {
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+    const insistReply = 'Efendim, bu talebinizi yetkili arkadaşlara iletiyorum, yardımcı olacaklardır.';
+
+    if (imageRequest) {
+      if (url) {
+        return { ...base, reply: `Efendim, ürün görsellerimize buradan bakabilirsiniz: ${url}` };
+      }
+      if (sessionState.productImageTicketCreated) {
+        return { ...base, reply: insistReply };
+      }
+      if (sessionState.productImageRequestAsked) {
+        await this.ensureInfoRequestTicket(
+          input,
+          sessionId,
+          sessionState,
+          'product_image_request',
+          `Ürün görseli talebi (web sitesi adresi tanımlı değil): "${String(lastMessage || '').trim().slice(0, 300)}"`,
+        );
+        await this.patchSessionState(sessionId, { productImageTicketCreated: true });
+        sessionState.productImageTicketCreated = true;
+        return { ...base, reply: insistReply, needsHuman: true };
+      }
+      await this.patchSessionState(sessionId, { productImageRequestAsked: true });
+      sessionState.productImageRequestAsked = true;
+      return { ...base, reply: 'Efendim, maalesef şu an da ürün görseli bulunmuyor.' };
+    }
+
+    if (websiteQuestion) {
+      if (url) {
+        return { ...base, reply: `Efendim, web sitemiz: ${url}` };
+      }
+      if (sessionState.websiteTicketCreated) {
+        return { ...base, reply: insistReply };
+      }
+      if (sessionState.websiteRequestAsked) {
+        await this.ensureInfoRequestTicket(
+          input,
+          sessionId,
+          sessionState,
+          'website_request',
+          `Web sitesi adresi talebi (panelde tanımlı değil): "${String(lastMessage || '').trim().slice(0, 300)}"`,
+        );
+        await this.patchSessionState(sessionId, { websiteTicketCreated: true });
+        sessionState.websiteTicketCreated = true;
+        return { ...base, reply: insistReply, needsHuman: true };
+      }
+      await this.patchSessionState(sessionId, { websiteRequestAsked: true });
+      sessionState.websiteRequestAsked = true;
+      return { ...base, reply: 'Efendim, sistemde kayıtlı web sitemiz görünmüyor.' };
+    }
+
+    return {
+      ...base,
+      reply: 'Efendim, bu konuda size yardımcı olamayacağım; siparişle ilgili yardımcı olabilirim.',
+    };
+  }
+
+  private async maybeHandleMissingSapRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const folded = foldTr(lastMessage);
+    const mentionsSap = /(^|[^a-z])sap(?:i)?([^a-z]|$)/i.test(folded) || /sap\s*sucuk/i.test(folded);
+    if (!mentionsSap) return null;
+
+    let hasSapProduct = false;
+    try {
+      const { data, error } = await this.supabase.db
+        .from('products')
+        .select('product_name, category, sale_types, ai_rules')
+        .eq('tenant_id', input.tenantId)
+        .eq('active', true)
+        .is('deleted_at', null);
+      if (error) return null;
+      hasSapProduct = ((data || []) as Array<Record<string, unknown>>).some((p) => {
+        const saleTypes = parseSaleTypes(p.sale_types);
+        const category = foldTr(String(p.category || ''));
+        const name = foldTr(String(p.product_name || ''));
+        const rules = foldTr(String(p.ai_rules || ''));
+        return saleTypes.includes('SAP')
+          || category.includes('sap sucuk')
+          || name.includes('sap')
+          || rules.includes('sap sucuk');
+      });
+    } catch {
+      return null;
+    }
+    // Panelde SAP ürünü varsa seçim/fiyat akışını prompt + katalog yönetir.
+    if (hasSapProduct) return null;
+
+    const base = {
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+    const insistReply = 'Efendim, sistemde sap olarak seçenek görünmüyor; talebinizi aldım, yetkili arkadaşlara iletiyorum, size en kısa zamanda dönüş yapacaklardır.';
+    if (sessionState.sapMissingTicketCreated) {
+      return { ...base, reply: insistReply };
+    }
+    if (sessionState.sapMissingAsked) {
+      await this.ensureInfoRequestTicket(
+        input,
+        sessionId,
+        sessionState,
+        'sap_request',
+        `SAP sucuk talebi (panelde SAP ürünü tanımlı değil): "${String(lastMessage || '').trim().slice(0, 300)}"`,
+      );
+      await this.patchSessionState(sessionId, { sapMissingTicketCreated: true });
+      sessionState.sapMissingTicketCreated = true;
+      return { ...base, reply: insistReply, needsHuman: true };
+    }
+    await this.patchSessionState(sessionId, { sapMissingAsked: true });
+    sessionState.sapMissingAsked = true;
+    return {
+      ...base,
+      reply: 'Efendim, sap sucukların ağırlığı değişebileceği için net tutar ancak tartımdan sonra belirlenir; bu nedenle kilogram olarak alırsanız net tutarı söyleyebilirim.',
+    };
+  }
+
+  private async ensureInfoRequestTicket(
+    input: BrainInput,
+    sessionId: string,
+    state: BrainSessionState,
+    complaintType: string,
+    description: string,
+  ): Promise<void> {
+    try {
+      await this.complaintProcessor.process({
+        tenantId: input.tenantId,
+        customer: {
+          name: state.customerName,
+          phone: state.phone || input.phone,
+        },
+        complaintType,
+        complaintSeverity: 'LOW',
+        complaintConfidence: 100,
+        description,
+        channel: input.channel,
+        sessionId,
+      });
+    } catch (e) {
+      this.logger.warn(`Talep kaydedilemedi (${complaintType}): ${(e as Error).message}`);
+    }
+  }
+
   private async maybeHandleWholesaleInfoRequest(
     input: BrainInput,
     lastMessage: string,

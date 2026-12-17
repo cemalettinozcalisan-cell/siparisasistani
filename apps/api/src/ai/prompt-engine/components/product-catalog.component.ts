@@ -19,6 +19,7 @@ export class ProductCatalogComponent {
     if (!products || products.length === 0) return '';
 
     const lines: string[] = ['[ÜRÜN KATALOĞU - SADECE BU ÜRÜNLERİ KULLAN]'];
+    const sapLines: string[] = [];
 
     for (const p of products as Record<string, unknown>[]) {
       const name = p['product_name'] || '';
@@ -61,6 +62,34 @@ export class ProductCatalogComponent {
       }
 
       lines.push(line);
+
+      const nameKey = String(name).toLocaleLowerCase('tr-TR');
+      const categoryKey = String(category).toLocaleLowerCase('tr-TR');
+      const isSapProduct = saleTypes.includes('SAP')
+        || categoryKey.includes('sap sucuk')
+        || nameKey.includes('sap')
+        || /sap\s*sucuk/i.test(aiRules);
+      if (isSapProduct) {
+        const gram = Number(p['avg_weight_gr']) || 0;
+        const sapSaleUnit = saleTypes.includes('PAKET') ? 'PAKET' : saleTypes.includes('SAP') ? 'SAP' : unit;
+        sapLines.push(`- ${name}: ${price} TL / ${sapSaleUnit}${gram > 0 ? ` (${gram} gr${saleTypes.includes('PAKET') ? ' paket = 1 sap' : ''})` : ''}`);
+      }
+    }
+
+    lines.push('');
+    if (sapLines.length) {
+      lines.push('[SAP SUCUK SEÇENEKLERİ - PANELDE AKTİF]');
+      lines.push(...sapLines);
+      lines.push('SAP KURALLARI:');
+      lines.push('- Bu bölümdeki ürünler panelde SAP sucuk olarak tanımlı aktif seçeneklerdir. Müşteri açıkça "sap" veya "sap sucuk" demedikçe/sormadıkça bu seçeneklerden bahsetme, önerme.');
+      lines.push('- Müşteri sap sucuk sorarsa SEÇENEKLERİ kibar bir dille say; sap sucukların gramajının değişkenlik gösterebileceğini, isterse KG olarak (Kangal Sucuk) satın alabileceğini söyle.');
+      lines.push('- Müşteri sap sucukta ısrar ederse hangi gramajdan istediğini sor (ör. paneldeki 300/400/650 gr seçenekleri). Gramaj söylemeden "4 sap" derse kendiliğinden bir gramaj SEÇME; hangi gramaj olduğunu sor. Seçilen ürünü paneldeki adıyla ve PAKET olarak siparişe al (1 sap = 1 paket).');
+      lines.push('- "Sap sucuk" Kangal Sucuk KG ürünü ile aynı değildir; müşteriyi Kangal Sucuk KG ürününe yönlendirme.');
+    } else {
+      lines.push('[SAP SUCUK SEÇENEKLERİ]');
+      lines.push('Panelde aktif SAP sucuk ürünü TANIMLI DEĞİL.');
+      lines.push('- Müşteri sap sucuk sorarsa/isterse sipariş oluşturma; "Efendim, sap sucukların ağırlığı değişebileceği için net tutar ancak tartımdan sonra belirlenir; bu nedenle kilogram olarak alırsanız net tutarı söyleyebilirim." de.');
+      lines.push('- Müşteri sap sucukta ısrar ederse "Efendim, sistemde sap olarak seçenek görünmüyor; talebinizi aldım, yetkili arkadaşlara iletiyorum, size en kısa zamanda dönüş yapacaklardır." de ve report_issue aracını çağır (type="sap_request", description="Müşteri SAP sucuk talep ediyor; panelde SAP ürünü tanımlı değil"). Siparişi SAP olarak OLUŞTURMA.');
     }
 
     lines.push('');
@@ -69,23 +98,24 @@ export class ProductCatalogComponent {
     lines.push('- GR = gram ile satılır. Ürünün fiyatı 1 gram fiyatıdır; "200 gr" derse quantity=200, unit=GR kullan.');
     lines.push('- PAKET = paket bazında satılır. Ürünün fiyatı 1 paket fiyatıdır; paket gramajı ürünün [Paket: X gr] bilgisindedir. Müşteri "1 paket" derse quantity=1, unit=PAKET kullan.');
     lines.push('- PAKET üründe müşteri paket gramajını söylerse (ör. 200 gr paket için "200 gr") bunu 1 PAKET olarak anla; katları da paket adedine çevir. Gramaj pakete uymuyorsa uydurma, açıkla.');
-    lines.push('- SAP = adet ile satılır, her bir sapın ağırlığı değişebilir. Müşteri "2 sap" derse adet olarak al.');
+    lines.push('- SAP sucuk seçenekleri panelde ayrı ürünlerdir (genellikle "Sap Sucuk" kategorisinde veya adında "Sap" geçer). Bu ürünler PAKET olarak tanımlıysa PAKET kuralı geçerlidir (1 sap = 1 paket) ve toplam KESİNDİR. Yalnızca sale_types içinde SAP olan ürünlerde değişken ağırlık/SAP kuralı uygulanır. Müşteri sap sucuk isterse [SAP SUCUK SEÇENEKLERİ] bölümünü kullan; "sap sucuk" Kangal Sucuk KG ile aynı değildir.');
     lines.push('- ADET = tek tek satılır. Müşteri "5 tane" derse adet olarak al.');
     lines.push('- KOLI = koli bazında satılır.');
     lines.push('- TEPSI = tepsi bazında satılır. Müşteri "tepsi" derse tepsi olarak al.');
     lines.push('- PALET = palet bazında satılır. Müşteri "palet" derse palet olarak al.');
     lines.push('- TOPTAN/PERAKENDE AYRIMI: Yalnızca sipariş miktarı ile ürünün "min toptan" (wholesale_min_qty) değeri karşılaştırılır. Miktar min toptan değerine eşit veya büyükse toptan fiyat uygulanır; küçükse perakende fiyat uygulanır.');
+    lines.push('- TOPTAN ÖRNEK: Ürünün min toptan değeri 20 KG ise 4 KG alımda toptan fiyat UYGULANMAZ; 4 KG için perakende fiyat söylenir. Miktar min toptan değerinin altındayken toptan fiyatı ASLA söyleme.');
     lines.push('- "koli", "tepsi", "palet", "sap", "toplu", "yük", "paket" gibi kelimeler tek başına toptan sebebi değildir. Büyük miktar veya bu kelimeler kullanıldı diye min toptan eşiği yok sayılmaz.');
     lines.push('- Min toptan değeri tanımlı değilse veya miktar eşiğin altındaysa toptan fiyat uygulanmaz; müşteri toptan fiyat soruyorsa yalnızca bilgi talebi akışını kullan.');
     lines.push('- Toptan fiyat uygulanıyorsa müşteriye toptan birim fiyatı net söyle ve onayını al.');
     lines.push('- Ürünün "Kural" (AI Kuralı) alanındaki esnaf tarafından doğrulanmış bilgileri (eş anlamlı ürün adları, içerik, bağırsak/katkı maddesi vb.) ürün sorularında kullan.');
-    lines.push('- Değişken ağırlıklı ürünlerde (sap gibi) müşteriye kesin fiyat yerine "tartımdan sonra netleşir" de.');
-    lines.push('- Müşteri kg fiyatı sorarsa ürünün kg fiyatını söyle. Sap fiyatı sorarsa "ağırlık değiştiği için kg üzerinden hesaplanır" de.');
-    lines.push('- Ürün bilgisi verirken SADECE ürün adı + fiyat olarak paylaş. Link, URL, web adresi, görsel, QR veya sayfa bağlantısı KESİNLİKLE paylaşMA.');
+    lines.push('- Değişken ağırlıklı ürünlerde (sale_types içinde SAP olan ve avg/min/max tanımlı ürünlerde) müşteriye kesin fiyat yerine "tartımdan sonra netleşir" de.');
+    lines.push('- Müşteri kg fiyatı sorarsa ürünün kg fiyatını söyle. SAP satış tipi tanımlı ürünlerde fiyat sorulursa "ağırlık değiştiği için kg üzerinden hesaplanır" de; PAKET olarak tanımlı sap sucuk seçeneklerinde ise paket fiyatı KESİNDİR.');
+    lines.push('- Ürün bilgisi verirken yalnızca ürün adı + fiyat ver. Normal ürün/fiyat/sipariş cevaplarında link, URL, web adresi, görsel, QR veya sayfa bağlantısı paylaşma. İSTİSNA: Müşteri açıkça ürün görselleri/fotoğrafları veya web sitesi olup olmadığını sorarsa [WEB SİTESİ] bölümündeki kurallara uy. Ödeme amaçlı link/QR isteğinde mevcut ödeme akışını kullan.');
     lines.push('- Her ürünün birden çok satış tipi olabilir. Müşterinin söylediği birime göre satış tipini belirle.');
 
     lines.push('- KG/GR/PAKET/ADET/KOLI/TEPSI/PALET: toplam KESIN; "yaklasik" deme.');
-    lines.push('- SAP: panelde avg/min/max gramaj varsa ortalama/tahmini fiyat; yoksa tutar soyleme, kesin tutar tartimdan sonra.');
+    lines.push('- Yalnızca sale_types içinde SAP olan ürünlerde: panelde avg/min/max gramaj varsa ortalama/tahmini fiyat; yoksa tutar soyleme, kesin tutar tartimdan sonra. PAKET olarak tanımlı sap sucuk seçenekleri bu kapsamda değildir; onlar KESİN PAKET fiyatıdır.');
     return lines.join('\n');
   }
 

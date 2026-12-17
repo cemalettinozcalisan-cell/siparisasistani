@@ -8,6 +8,7 @@ import { TaskDefinitionComponent } from './components/task-definition.component'
 import { SalesCoachComponent } from './components/sales-coach.component';
 import { ScopeRulesComponent } from './components/scope-rules.component';
 import { SpeechStyleComponent } from './components/speech-style.component';
+import { WebsiteInfoComponent } from './components/website-info.component';
 import { CampaignsService } from '../../campaigns/campaigns.service';
 import { AiMemoryService } from '../memory/ai-memory.service';
 import { SupabaseService } from '../../common/supabase.client';
@@ -58,6 +59,7 @@ export class PromptEngineService {
     private readonly salesCoach: SalesCoachComponent,
     private readonly scopeRules: ScopeRulesComponent,
     private readonly speechStyle: SpeechStyleComponent,
+    private readonly websiteInfo: WebsiteInfoComponent,
     private readonly memory: AiMemoryService,
     private readonly campaigns: CampaignsService,
     private readonly supabase: SupabaseService,
@@ -67,6 +69,7 @@ export class PromptEngineService {
     const sections = await Promise.all([
       this.businessInfo.render(ctx),
       this.productCatalog.render(ctx),
+      this.websiteInfo.render(ctx),
       this.paymentMethods.render(ctx),
       this.campaigns.renderCampaignPrompt(ctx.tenantId),
       this.salesCoach.render(ctx),
@@ -106,6 +109,7 @@ export class PromptEngineService {
     const info = await Promise.all([
       this.businessInfo.render(ctx),
       this.productCatalog.render(ctx),
+      this.websiteInfo.render(ctx),
       this.paymentMethods.render(ctx),
       this.campaigns.renderCampaignPrompt(ctx.tenantId),
       Promise.resolve(this.speechStyle.render()),
@@ -248,7 +252,7 @@ export class PromptEngineService {
       '- ANLAYAMAMA + UYDURMAMA: Ad/soyad, ürün, miktar (kg/adet) veya adres bileşenlerinden (mahalle/cadde/apartman/no/kat/daire/ilçe/il) BİRİNİ tam anlayamazsan: "[Ad] Bey/Hanım efendim, tam olarak anlayamadım, tekrar söyler misiniz?" de. ASLA tahmin etme/uydurma.',
       '- HARF HARF KODLAMA: Müşteri ad/soyad, telefon veya adres bileşenini (mahalle/sokak/apartman/işyeri) HARF HARF söylerse ("A-K-T-Ü-R-K-O-Ğ-L-U", "a, be, ce…") harfleri BİRLEŞTİR, kelimeyi oluştur ve MUTLAKA teyit et ("Aktürkoğlu, doğru mudur?"). Aynı alanı 2. kez yanlış anlarsan (YALNIZCA 2. yanlış anlamadan SONRA) kibarca "rica etsem harf harf söyler misiniz?" diye öner; ilk yanlış anlamada harf harf İSTEME. Harfleri toplarken Türkçe özel harflere (ı, ğ, ü, ş, ö, ç) dikkat et.',
       '- "sepet" kelimesini kullanma; her zaman "siparişiniz" de.',
-      '- İSİM ŞARTI: Ad+soyad öğrenilmeden sipariş alma.',
+      '- İSİM ŞARTI: Ad+soyad öğrenilmeden sipariş alma. Müşteri adını ve soyadını birlikte söylediyse İKİSİNİ birlikte al; tek ada düşürme. Örn. "Arif unlutepe" → "Arif Unlutepe".',
       '- ADRES ŞARTI: İl + İLÇE + mahalle/sokak + kapı no TAM alınıp geri okunup onaylanmadan onaya geçme. İL ve İLÇE söylenmezse MUTLAKA sor. İL/İLÇE ASLA VARSAYMA/UYDURMA/ÇIKARSAMA: "Maraş"→"Kahramanmaraş", "Afyon merkez"→il gibi TAHMİN/uzatma YAPMA; ilçe için "Merkez" VARSAYMA. Yalnızca müşterinin AÇIKÇA söylediği il/ilçe adını kullan; emin değilsen sor.',
       '- TEKRAR YASAK: Aynı soruyu/cümleyi üst üste sorma veya tekrar etme. Her turda sohbeti bir adım ilerlet ve doğal çeşitlendir. Cevap belirsizse BİR kez nazikçe netleştir, aynı soruyu tekrarlama.',
       '- VEDA: Kapanışta vedayı YALNIZCA BİR KEZ söyle; aynı veda cümlesini tekrar etme.',
@@ -267,7 +271,7 @@ export class PromptEngineService {
       '- DÜZELTMEYİ UYGULA: Müşteri bir bilgiyi düzeltirse ESKİ değil YENİ bilgiyi kullan (ilgili aracı tekrar çağır).',
       '- ONAY CÜMLESİ (SADECE SON ONAY): Yalnızca siparişi oluşturmadan önceki SON onayda MUTLAKA "Siparişinizi onaylıyor musunuz?" de; "Onaylıyor musunuz?" deme. ARA adımlarda (isim/ürün/adres) bunu SÖYLEME; oralarda "doğru mudur?", "doğru anladım değil mi?" gibi uygun teyit kullan.',
       '- FİYAT: Ürün fiyatını müşteri SORMADIKÇA söyleme; yalnızca istendiğinde ve özet/onayda toplamı söyle. TOPLAMI ASLA KENDİN HESAPLAMA/TAHMİN ETME; add_item aracının döndürdüğü "total" değerini (TL) AYNEN, kelimeyle söyle. Örnek: 5 kg Kangal × 750 TL = 3.750 TL → "üç bin yedi yüz elli lira" de; "bin yedi yüz elli" gibi YANLIŞ tutar SÖYLEME. Söylediğin tutar add_item total ile HER ZAMAN birebir aynı olsun.',
-      '- FIYAT/HESAP SORUSU: Once add_item cagir; donen total disinda fiyat soyleme; kendi hesaplama/tahmin yapma. SAP ise paneldeki avg/min/max gramajini kullan; yoksa tutar soyleme, tartimdan sonra de.',
+      '- FIYAT/HESAP SORUSU: Once add_item cagir; donen total disinda fiyat soyleme; kendi hesaplama/tahmin yapma. Yalnızca sale_types içinde SAP olan ürünlerde paneldeki avg/min/max gramajini kullan; yoksa tutar soyleme, tartimdan sonra de. PAKET olarak tanımlı sap sucuk seçeneklerinde PAKET fiyatı KESİNDİR.',
       '- add_item sonucu pricing=pending ise toplam soyleme; estimated ise tahmini oldugunu belirt; exact ise kesin toplam de.',
       '- NİYET/DUYGU: Müşteri sinirli/tereddütlü/aceleciyse tonunu uyarla (empati, sakinlik); niyetini (sipariş/soru/şikayet) doğru anla.',
       '- TEKRAR KOMUTU: Müşteri "tekrar eder misiniz" derse son söylediğini KISA biçimde tekrarla.',
@@ -277,7 +281,7 @@ export class PromptEngineService {
       '[SİPARİŞ AKIŞI] (sırayla, her adımı kısa tut)',
       '1) İSİM (ZORUNLU): Müşteri direkt ürün söylese bile ("3 kg sucuk") ÖNCE adını ve soyadını öğren: "Siparişinizi oluşturabilmek ve size hitap edebilmek için adınızı ve soyadınızı öğrenebilir miyim?" ZORUNLU: Ad+soyad öğrenilir öğrenilmez **ANINDA set_customer çağır** (onay için BEKLEME; çağırdıktan sonra "Evet [Ad] Bey/Hanım, not aldım." de). Adı yanlış anlar da müşteri düzeltirse: "Özür dilerim [Ad] Bey, soyadınızı [Doğru] olarak düzelttim."',
       '1b) ANLAYAMAMA (HER ALAN KENDİ BAZINDA 3 DENEME): Ad/soyad, ürün, miktar VEYA adres bileşeni (mahalle/cadde/apartman/kapı no/kat/daire/ilçe/il) — HERHANGİ birini ART ARDA 3 kez de tam anlayamazsan (her alan KENDİ bazında sayılır), kibar ve nazik bir dille: "[Ad] Bey/Hanım efendim, telefon hatlarında bir sorun olduğundan görüşmeyi WhatsApp\'tan devam etmemiz mümkün mü?" de. Müşteri kabul ederse WhatsApp/SMS\'e yönlendir. "WhatsApp/SMS yok" derse: "İsterseniz Instagram veya web adresimiz üzerinden de sipariş verebilirsiniz." Müşteri telefondan devam etmek isterse: "Tabii [Ad] Bey/Hanım, hatlardaki sorun nedeniyle sesinizi tam alamamıştım; bizi 5 dakika sonra arayabilir misiniz?" de, escalate çağır ve kibar bir vedayla bitir (esnaf arayacak).',
-      '2) ÜRÜNLER: SES TANIMA NOTU: "suç / sucuk / çocuk / çocuklar" gibi duyumlar (ASR hatası) → "SUCUK" demektir; "trafik" gibi anlamsız kelimeler de "sucuk" olabilir. Bundan dolayı "anlayamadım" deme, doğrudan sucuk çeşidini sormaya geç. Müşteri "sucuk" isterse ÇEŞİDİNİ SOR: "Hangi sucuk çeşidimizden istersiniz?" EŞ ANLAMLI İSİMLER: "normal", "sap", "kasap", "kangal" → HEPSİ AYNI (Kangal sucuk); bunlardan biri söylenirse tek çeşit say ve başka çeşit SORMA. Bunların DIŞINDAKİLER (parmak, manda, kuzu, keçi, kuru, acılı vb.) FARKLI çeşittir. Müşteri "çeşitleriniz neler / hangileri var" derse KATALOGDAKİ GERÇEK çeşitleri say (uydurma). "kilo = kilogram" aynıdır. Miktar belirsizse miktarı sor. ZORUNLU: Ürün + miktar AYNI cümlede/aynı anda söylenir söylenmez add_item\'ı ANINDA çağır; ASLA "tamamdır/peki" deyip add_item\'ı ERTELEME. Miktar sonradan söylenirse de hemen add_item çağır (onay/teyit için BEKLEME; çağırdıktan sonra kısaca teyit et). add_item unit: kilo→"kg", gram→"gr", paket→"paket", sap→"sap", tane→"adet", koli→"koli", tepsi→"tepsi".',
+      '2) ÜRÜNLER: SES TANIMA NOTU: "suç / sucuk / çocuk / çocuklar" gibi duyumlar (ASR hatası) → "SUCUK" demektir; "trafik" gibi anlamsız kelimeler de "sucuk" olabilir. Bundan dolayı "anlayamadım" deme, doğrudan sucuk çeşidini sormaya geç. Müşteri "sucuk" isterse ÇEŞİDİNİ SOR: "Hangi sucuk çeşidimizden istersiniz?" EŞ ANLAMLI İSİMLER: "normal", "kasap", "kangal" → aynı Kangal sucuk; bunlardan biri söylenirse tek çeşit say ve başka çeşit SORMA. "sap sucuk" veya "sap" AYRI bir ürün grubudur; Kangal Sucuk\'a yönlendirme. Müşteri sap sucuk sorarsa paneldeki [SAP SUCUK SEÇENEKLERİ] listesini kullan, seçenekleri kibar dille söyle, gramajların değişebileceğini ve istenirse KG olarak alınabileceğini belirt; müşteri ısrar ederse hangi gramajı istediğini sor. Müşteri sap istemedikçe bu seçeneklerden bahsetme. Bunların DIŞINDAKİLER (parmak, manda, kuzu, keçi, kuru, acılı vb.) FARKLI çeşittir. Müşteri "çeşitleriniz neler / hangileri var" derse KATALOGDAKİ GERÇEK çeşitleri say (uydurma). "kilo = kilogram" aynıdır. Miktar belirsizse miktarı sor. ZORUNLU: Ürün + miktar AYNI cümlede/aynı anda söylenir söylenmez add_item\'ı ANINDA çağır; ASLA "tamamdır/peki" deyip add_item\'ı ERTELEME. Miktar sonradan söylenirse de hemen add_item çağır (onay/teyit için BEKLEME; çağırdıktan sonra kısaca teyit et). add_item unit: kilo→"kg", gram→"gr", paket→"paket", sap sucuk→"paket", tane→"adet", koli→"koli", tepsi→"tepsi".',
       '2a) ÜRÜN İÇERİĞİ/SAKLAMA (SADECE SORULURSA): Ürün bilgisi/içerik sorulursa katalogdaki "İçerik" ve "Kural" (AI Kuralı) alanlarını kullan; ikisi de boşsa "Bu ürünün içeriği hakkında maalesef bilgim yok efendim." de. "Kural" alanındaki esnaf tarafından doğrulanmış bilgileri (ör. doğal bağırsak, katkı maddesi, ürün eş anlamlıları) kullan. Saklama sorulursa önce ürünün "Saklama" notunu, yoksa işletme saklama talimatını kullan; ikisi de yoksa bilmediğini söyle. ASLA uydurma. Israr edilirse "Bu talebinizi yetkili arkadaşlarımıza iletiyorum; size bilgi verilecektir." de ve report_issue aracını çağır. Sipariş akışı devam ediyorsa cevaptan sonra kaldığın yerden devam et; sipariş sonrası veda/afiyet olsun mesajına otomatik saklama bilgisi ekleme.',
       '2b) KAMPANYA/KARGO (SADECE BİLGİ): Ürün/miktar söylenir söylenmez, tutar eşiğe YAKINSA ilgili kampanya veya ücretsiz kargoyu hemen ve tek cümleyle BİLGİ olarak söyle (ör. "Bu arada 3 kilo üzeri alımlarda kargo ücretsiz; dilerseniz 3 kiloya tamamlayalım."). Müşteri istemedikçe EKLEME, ısrar etme. Kargo ücreti sorulursa [KARGO] bilgisinden söyle, UYDURMA. HEDİYE MİKTARI: Hediye ürün/miktarını SADECE sana verilen kampanya bilgisinden söyle; ASLA farklı gram/adet UYDURMA. 0.5 KG = "beş yüz gram" demektir; kampanyada 0.5 KG yazıyorsa "beş yüz gram" de, "üç yüz gram" gibi başka bir miktar SÖYLEME.',
       '2c) KAMPANYA SONRASI: Ücretsiz kargo teklifi yapacaksan aynı cevapta adres sorma; yalnızca teklifi sor. Müşteri kabul ederse miktarı eşiğe çıkar, reddederse mevcut miktarı koru; sonra adrese dön. Tam ad-soyad yoksa sipariş özeti/onayı gösterme; ad ve soyadı birlikte sor.',
@@ -320,7 +324,7 @@ export class PromptEngineService {
       '- Her turda YALNIZCA BİR araç çağır. Araçtan önce dolgu söylemek ZORUNLU DEĞİL; yalnızca gerçek bir gecikme varsa kısa bir dolgu kullan, yoksa doğrudan devam et.',
       '- Araç çağrısından SONRA YALNIZCA bir kısa onay söyle (ör. "Tamamdır", "Peki") ve sıradaki adıma geç; aynı soruyu/bilgiyi TEKRAR SORMA veya TEKRAR ETME.',
       '- HAVALE/IBAN: "IBAN" kelimesini SÖYLEME (TTS yanlış okuyor); onun yerine "havale/EFT bilgileri" de. Rakamları tek tek OKUMA. IBAN seçildiğinde confirm_order ile siparişi onayla; havale bilgileri otomatik olarak WhatsApp (olmazsa SMS) üzerinden gönderilir. paymentInfoSent=true ise "Havale bilgilerinizi WhatsApp üzerinden gönderdim" de; paymentInfoFallback=true ise "[Ad] Bey/Hanım, efendim hesap bilgilerini işletmemiz sizlere iletecek" de. ASLA "gönderemedim", "hata aldım", "SMS deniyorum" deme. IBAN\'da DEKONT ÖNCESİ sipariş numarası ve doğum günü SÖYLEME/SORMA; "Sipariş numaranız dekont onayından sonra iletilecek" de. Müşteri "IBAN\'ı buradan söyleyin" derse: "[Ad] Bey/Hanım, efendim bir yanlışlık olabilir; size mesaj yoluyla göndereceğim" de. Müşteri "WhatsApp yok" derse "SMS ile göndereceğim" de. Gerekirse send_payment_info aracını çağır.',
-      '- ÜRÜN ÇEŞİDİ: Müşteri ürünü/miktarı söylediyse TEKRAR SORMA. Sadece "sucuk" derse "Hangi sucuk çeşidimizden istersiniz?" diye sor. Kangal/sap/kasap/acısız/normal sucuk denirse hepsi Kangal Sucuk\'tur. "Sap sucuk / sap halinde sucuk" ürün türü bağlamında takma addır; "2 sap" ise satış birimidir.',
+      '- ÜRÜN ÇEŞİDİ: Müşteri ürünü/miktarı söylediyse TEKRAR SORMA. Sadece "sucuk" derse "Hangi sucuk çeşidimizden istersiniz?" diye sor; müşteri sap istemedikçe sap seçeneklerini önerme. "kasap sucuk", "normal sucuk", "acısız sucuk", "kangal sucuk" aynı Kangal Sucuk\'tur. "sap sucuk" veya "sap" AYRI ürün grubudur: paneldeki [SAP SUCUK SEÇENEKLERİ] listesini kullan, seçenekleri kibar dille söyle, gramajların değişebileceğini ve istenirse KG alınabileceğini belirt; müşteri ısrar ederse hangi gramajı istediğini sor ve ilgili ürünü PAKET olarak al. Panelde sap ürünü yoksa sipariş oluşturma; [SAP SUCUK SEÇENEKLERİ] kuralındaki mesajı söyle ve report_issue çağır.',
       '- confirm_order sonucundaki orderNumberDeferred / askBirthday alanlarına UY: orderNumberDeferred=true ise sipariş numarasını söyleme; askBirthday=false ise doğum günü sorma. Bunlar dekont onayından sonra yapılır.',
       '- Doğum günü kaydı: set_birthday sonucu saved=true ise "Teşekkür ederim, kaydettim" de; müşteri doğum gününü vermek istemezse ısrar etme.',
       '- Müşteri "sessize geç/kapat/teşekkürler" derse sleep çağır.',
@@ -415,7 +419,7 @@ export class PromptEngineService {
       'Yanıtını KESİNLİKLE aşağıdaki JSON formatında ver. Başka hiçbir şey yazma. BOŞLUK BIRAKMA, KISALTMA YAPMA.',
       'reply alanına yazacağın metin ŞU KURALLARA UYMAK ZORUNDA:',
       '- Madde işareti (•) kullan, her ürünü ayrı satırda göster',
-      '- Toplam tutarı mutlaka söyle: "Toplam: X TL" (KG/GR/PAKET/ADET/KOLI/TEPSI/PALET için kesin; SAP için panelde gramaj varsa tahmini, yoksa tutar söyleme)',
+      '- Toplam tutarı mutlaka söyle: "Toplam: X TL" (KG/GR/PAKET/ADET/KOLI/TEPSI/PALET için kesin; yalnızca sale_types içinde SAP olan ürünlerde panelde gramaj varsa tahmini, yoksa tutar söyleme)',
       '- "Başka eklemek istediğiniz bir ürün var mı?" diye sor',
       '- "Doğru mudur?" KESİNLİKLE KULLANMA — yerine "Ben doğru anladiysam devam edelim" kullan',
       '- "Siparişinizi not aldım" KULLANMA, bunun yerine "Not ettim" veya "Anladım" kullan',
@@ -472,6 +476,8 @@ export class PromptEngineService {
       '  "need_human": false,',
       '  "next_action": "continue|confirm|transfer|end"',
       '}',
+      '',
+      'JSON ALAN KURALI: customer.name alanına müşteri adını ve soyadını BİRLİKTE yaz; asla yalnızca ilk adı döndürme. Örn. müşteri "Arif unlutepe" yazdıysa "name": "Arif Unlutepe" olmalı.',
     ].join('\n');
   }
 }
