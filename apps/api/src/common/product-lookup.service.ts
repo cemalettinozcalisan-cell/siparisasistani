@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from './supabase.client';
 import { AliasEngineService } from '../alias-engine/alias-engine.service';
-import { normalizeProductName, tokenSimilarity } from './product-name';
+import { canonicalizeProductQuery, normalizeProductName, tokenSimilarity } from './product-name';
 
 /**
  * Ürün adı → tek kanonik ürün satırı.
@@ -46,11 +46,11 @@ export class ProductLookupService {
     const clean = String(name || '').trim();
     if (!clean) return null;
 
-    const normalized = normalizeProductName(clean);
+    const normalized = canonicalizeProductQuery(clean);
     if (!normalized) return null;
 
     // "sucuk" tek başına belirsiz: çeşit sorulmalı, varsayılan ürün seçilmemeli.
-    const hasType = /kangal|sap|acisiz|acili|normal|dana|parmak|kuzu|ceviz|isot|bahar|kasap/.test(normalized);
+    const hasType = /kangal|sap|acisiz|acili|normal|dana|parmak|kuzu|ceviz|isot|bahar|kasap|klasik/.test(normalized);
     if (normalized === 'sucuk' || (normalized.includes('sucuk') && !hasType)) return null;
 
     const products = await this.listActive(tenantId);
@@ -68,7 +68,7 @@ export class ProductLookupService {
 
     // 2) Panelde kayıtlı açık alias (rename sonrası eski ad dahil)
     try {
-      const resolved = await this.aliasEngine.resolve(tenantId, clean);
+      const resolved = await this.aliasEngine.resolve(tenantId, normalized);
       if (resolved.matched && resolved.confidence >= 95) {
         const byAlias = findExact(normalizeProductName(resolved.productName));
         if (byAlias) return byAlias;

@@ -12,6 +12,20 @@ import { generateSessionLabel, instagramSessionWindowStart, isResetCommand } fro
 export class InstagramService {
   private readonly logger = new Logger(InstagramService.name);
   private readonly processingQueues = new Map<string, Promise<unknown>>();
+  private readonly batchDebounceMs = Math.max(400, Number(process.env.INSTAGRAM_BATCH_MS || 1500) || 1500);
+  private readonly batchMaxWaitMs = Math.max(this.batchDebounceMs, Number(process.env.INSTAGRAM_BATCH_MAX_MS || 4500) || 4500);
+  private readonly incomingBatches = new Map<string, {
+    tenantId: string;
+    entryId: string;
+    events: Array<{
+      event: Record<string, unknown>;
+      messageId: string;
+      text: string;
+      isTextOnly: boolean;
+    }>;
+    firstAt: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>();
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -69,15 +83,167 @@ export class InstagramService {
   }
 
   async handleWebhook(tenantId: string, body: Record<string, unknown>) {
+    const events = this.extractWebhookEvents(body);
+    for (const item of events) {
+      const duplicate = await this.dedup.claim(tenantId, 'instagram', item.messageId);
+      if (duplicate) {
+        this.logger.log(`Instagram duplicate message ${item.messageId} ignored`);
+        continue;
+      }
+      this.enqueueWebhookEvent(tenantId, item);
+    }
+    return { status: 'ok' };
+  }
+
+  private extractWebhookEvents(body: Record<string, unknown>): Array<{
+    entryId: string;
+    senderId: string;
+    event: Record<string, unknown>;
+    messageId: string;
+    text: string;
+    isTextOnly: boolean;
+  }> {
+    const out: Array<{
+      entryId: string;
+      senderId: string;
+      event: Record<string, unknown>;
+      messageId: string;
+      text: string;
+      isTextOnly: boolean;
+    }> = [];
     const entries = (body.entry as Record<string, unknown>[]) || [];
-    const firstSender = String(
-      ((entries[0]?.messaging as Record<string, unknown>[] | undefined)?.[0]?.sender as Record<string, unknown> | undefined)?.id || '',
-    );
-    const key = firstSender || 'instagram';
+    for (const entry of entries) {
+      const entryId = String(entry.id || '').trim();
+      const messaging = (entry.messaging as Record<string, unknown>[]) || [];
+      for (const event of messaging) {
+        const sender = event.sender as Record<string, unknown> | undefined;
+        const message = event.message as Record<string, unknown> | undefined;
+        const postback = event.postback as Record<string, unknown> | undefined;
+        if (!sender || (!message && !postback)) continue;
+        if (message && message.is_echo) continue;
+
+        const attachments = Array.isArray(message?.attachments)
+          ? (message.attachments as Record<string, unknown>[])
+          : [];
+        const quickReply = message?.quick_reply as Record<string, unknown> | undefined;
+        const text = String(
+          message?.text ||
+          quickReply?.payload ||
+          postback?.title ||
+          postback?.payload ||
+          '',
+        ).trim();
+        if (!text && attachments.length === 0) continue;
+
+        const senderId = String(sender.id || '').trim();
+        if (!senderId) continue;
+        const messageId = String(
+          message?.mid ||
+          postback?.mid ||
+          `${senderId}:${event.timestamp || ''}`,
+        );
+        out.push({
+          entryId,
+          senderId,
+          event,
+          messageId,
+          text,
+          isTextOnly: attachments.length === 0 && !!message && !postback && !!text,
+        });
+      }
+    }
+    return out;
+  }
+
+  private enqueueWebhookEvent(
+    tenantId: string,
+    item: {
+      entryId: string;
+      senderId: string;
+      event: Record<string, unknown>;
+      messageId: string;
+      text: string;
+      isTextOnly: boolean;
+    },
+  ) {
+    const key = `${tenantId}:${item.entryId}:${item.senderId}`;
+    let batch = this.incomingBatches.get(key);
+    if (!batch) {
+      batch = {
+        tenantId,
+        entryId: item.entryId,
+        events: [],
+        firstAt: Date.now(),
+        timer: null,
+      };
+      this.incomingBatches.set(key, batch);
+    }
+    batch.events.push({
+      event: item.event,
+      messageId: item.messageId,
+      text: item.text,
+      isTextOnly: item.isTextOnly,
+    });
+
+    if (batch.timer) clearTimeout(batch.timer);
+    const elapsed = Date.now() - batch.firstAt;
+    const delay = Math.max(0, Math.min(this.batchDebounceMs, this.batchMaxWaitMs - elapsed));
+    batch.timer = setTimeout(() => {
+      void this.flushWebhookBatch(key);
+    }, delay);
+  }
+
+  private async flushWebhookBatch(key: string) {
+    const batch = this.incomingBatches.get(key);
+    if (!batch) return;
+    this.incomingBatches.delete(key);
+    if (batch.timer) clearTimeout(batch.timer);
+
     const previous = this.processingQueues.get(key) || Promise.resolve();
-    const run = previous.catch(() => undefined).then(() => this.handleWebhookInternal(tenantId, body));
-    this.processingQueues.set(key, run.catch(() => undefined));
-    return run;
+    const run = previous.catch(() => undefined).then(async () => {
+      try {
+        const events = batch.events;
+        const allText = events.length > 0 && events.every((e) => e.isTextOnly);
+        let messaging: Record<string, unknown>[];
+        if (allText && events.length > 1) {
+          const first = events[0].event;
+          const last = events[events.length - 1].event;
+          const firstMessage = (first.message as Record<string, unknown>) || {};
+          messaging = [{
+            ...first,
+            timestamp: last.timestamp || first.timestamp,
+            message: {
+              ...firstMessage,
+              text: events.map((e) => e.text).filter(Boolean).join('\n'),
+              mid: `batch-${events.map((e) => e.messageId).join('|')}`,
+            },
+          }];
+        } else {
+          messaging = events.map((e) => {
+            const cloned: Record<string, unknown> = { ...e.event };
+            const syntheticMid = `batch-${e.messageId}`;
+            if (cloned.message && typeof cloned.message === 'object') {
+              cloned.message = { ...(cloned.message as Record<string, unknown>), mid: syntheticMid };
+            } else if (cloned.postback && typeof cloned.postback === 'object') {
+              cloned.postback = { ...(cloned.postback as Record<string, unknown>), mid: syntheticMid };
+            }
+            return cloned;
+          });
+        }
+        await this.handleWebhookInternal(batch.tenantId, {
+          entry: [{ id: batch.entryId, messaging }],
+        });
+      } catch (e) {
+        this.logger.error(`Instagram batch processing failed: ${(e as Error).message}`);
+      }
+    });
+    const tracked = run.catch(() => undefined);
+    this.processingQueues.set(key, tracked);
+    try {
+      await run;
+    } finally {
+      if (this.processingQueues.get(key) === tracked) this.processingQueues.delete(key);
+    }
   }
 
   private async handleWebhookInternal(tenantId: string, body: Record<string, unknown>) {

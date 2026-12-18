@@ -8,6 +8,37 @@ export function normalizeProductName(value: unknown): string {
     .trim();
 }
 
+const PRODUCT_TOKEN_TYPOS: Record<string, string> = {
+  cocuk: 'sucuk',
+  cocuklar: 'sucuk',
+  scuk: 'sucuk',
+  sufuk: 'sucuk',
+  suck: 'sucuk',
+  sck: 'sucuk',
+  sicak: 'sucuk',
+  kangil: 'kangal',
+  jangal: 'kangal',
+  kanal: 'kangal',
+  kangl: 'kangal',
+};
+
+/**
+ * Yalnızca ürün sorgusunda kullanılır: müşteri/ASR yazım hatalarını kanonik
+ * ürün kelimelerine çevirir (çocuk→sucuk, kangıl→kangal). İsim/adres gibi
+ * serbest metinlere uygulanmaz.
+ */
+export function canonicalizeProductQuery(value: unknown): string {
+  const normalized = normalizeProductName(value);
+  if (!normalized) return '';
+  const tokens: string[] = [];
+  for (const token of normalized.split(/\s+/)) {
+    const mapped = PRODUCT_TOKEN_TYPOS[token] || token;
+    if (tokens.length && tokens[tokens.length - 1] === mapped) continue;
+    tokens.push(mapped);
+  }
+  return tokens.join(' ');
+}
+
 export function parseSaleTypes(raw: unknown): string[] {
   if (Array.isArray(raw)) {
     return raw.map((v) => String(v).trim().toUpperCase()).filter(Boolean);

@@ -11,7 +11,7 @@ import { ComplaintProcessorService } from '../../complaint-processor/complaint-p
 import { CargoTrackingService } from '../../cargo-tracking/cargo-tracking.service';
 import { SupabaseService } from '../../common/supabase.client';
 import { ProductLookupService } from '../../common/product-lookup.service';
-import { normalizeProductUnit } from '../../common/product-name';
+import { canonicalizeProductQuery, normalizeProductUnit } from '../../common/product-name';
 import { ChannelHealthService } from '../../channel-health/channel-health.service';
 import { parseBirthday, parseBirthdayIntent } from '../order-normalize';
 import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './whatsapp-order';
@@ -82,6 +82,16 @@ interface BrainSessionState {
   products?: { product_name: string; quantity: number; unit?: string }[];
   orderTargetId?: string | null;
   freeShippingUpsellSuggested?: boolean;
+  upsellPending?: {
+    productName: string;
+    currentQty: number;
+    targetQty: number;
+    unit: string;
+    threshold: number;
+    thresholdType: 'weight' | 'quantity';
+  };
+  postDekontInfoPending?: boolean;
+  postDekontInfoOrderId?: string;
   productInfoFallbackAsked?: boolean;
   productImageRequestAsked?: boolean;
   productImageTicketCreated?: boolean;
@@ -440,6 +450,26 @@ export class AiBrainService {
     // bekleyen IBAN siparişi varsa otomatik esnaf bildirimi tetiklenir (AI çağrısı yapılmaz).
     const dekontReply = await this.maybeHandleDekont(input, lastMessage, sessionId);
     if (dekontReply) return dekontReply;
+
+    // Dekont görseli sonrası ilk kısa cevapta sipariş no + doğum günü sorusunu bir kez ilet.
+    const postDekontReply = await this.maybeHandlePostDekontInfo(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      duplicateWarning,
+    );
+    if (postDekontReply) return postDekontReply;
+
+    // Kargo ücretsiz teklifine "tamam/evet/olur" gibi kısa onayları deterministik uygula.
+    const upsellReply = await this.maybeHandlePendingUpsell(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      duplicateWarning,
+    );
+    if (upsellReply) return upsellReply;
 
     // Görsel/ek geldi ama bekleyen dekont değilse sessiz kalma; kibar bir karşılama dön.
     if (input.incomingAttachment && !isDekontSent(lastMessage)) {
@@ -928,9 +958,12 @@ export class AiBrainService {
         const resolved = rawName ? await this.productLookup.findByName(input.tenantId, rawName) : null;
         if (!resolved) {
           productBlocked = true;
-          blockReply = rawName
-            ? `"${rawName}" ürününü katalogda net olarak bulamadım. Hangi ürünü istediğinizi tekrar yazabilir misiniz?`
-            : 'Hangi ürünü istediğinizi tekrar yazabilir misiniz?';
+          const canonicalQuery = canonicalizeProductQuery(rawName);
+          blockReply = canonicalQuery === 'sucuk'
+            ? 'Hangi sucuk çeşidini istersiniz? Dana Kangal, Dana Parmak veya Acılı Parmak seçeneklerimiz var.'
+            : rawName
+              ? `"${rawName}" ürününü katalogda net olarak bulamadım. Hangi ürünü istediğinizi tekrar yazabilir misiniz?`
+              : 'Hangi ürünü istediğinizi tekrar yazabilir misiniz?';
           break;
         }
         const canonical = String(resolved.product_name || rawName).trim();
@@ -2833,6 +2866,9 @@ export class AiBrainService {
     const paymentCue = /(dekont|odeme|havale|eft|iban|para|ucret|tutar)/.test(folded);
     const otherCue = /(urun|kargo|siparis|paket|hediye)/.test(folded);
     if (otherCue && !paymentCue) return null;
+    const compactAck = folded.replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const genericAck = /^(tamam|tamamdir|peki|olur)$/.test(compactAck);
+    if (paymentStatus === 'dekont_alindi' && genericAck) return null;
     const pendingAck = /(birazdan|biraz\s*sonra|gonderince|gönderince|gonderecegim|göndereceğim|gondereyim|göndereyim|atacagim|atacağım|atarim|atarım|atayim|atayım|odeyince|ödeyince|yazarim|yazarım|bilgi\s*veririm|dekont|havale|eft|iban|gonderdim|gönderdim|tamam|tamamdir|tamamdır|olur|peki)/i.test(folded);
     if (!pendingAck) return null;
 
@@ -2899,17 +2935,265 @@ export class AiBrainService {
 
     if (!(current > 0) || current >= threshold || threshold - current > 1) return reply;
 
+    const candidate = this.buildUpsellCandidate(products, current, threshold, type);
+    if (!candidate) return reply;
+
     if (/ucretsiz[^.!?\n]{0,30}kargo|kargo[^.!?\n]{0,30}ucretsiz/.test(foldTr(reply))) {
-      await this.patchSessionState(sessionId, { freeShippingUpsellSuggested: true });
+      await this.patchSessionState(sessionId, {
+        freeShippingUpsellSuggested: true,
+        upsellPending: candidate,
+      });
       sessionState.freeShippingUpsellSuggested = true;
+      sessionState.upsellPending = candidate;
       return reply;
     }
 
     const thresholdText = `${threshold.toLocaleString('tr-TR')} ${type === 'weight' ? 'kg' : 'adet'}`;
     const upsell = `İsterseniz siparişinizi ${thresholdText} ve üzerine tamamlayalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor.`;
-    await this.patchSessionState(sessionId, { freeShippingUpsellSuggested: true });
+    await this.patchSessionState(sessionId, {
+      freeShippingUpsellSuggested: true,
+      upsellPending: candidate,
+    });
     sessionState.freeShippingUpsellSuggested = true;
-    return upsell;
+    sessionState.upsellPending = candidate;
+    const separator = /[.!?]$/.test(reply) ? ' ' : '. ';
+    return `${reply}${separator}${upsell}`.trim();
+  }
+
+  private buildUpsellCandidate(
+    products: { product_name: string; quantity: number; unit?: string }[],
+    current: number,
+    threshold: number,
+    type: string,
+  ): NonNullable<BrainSessionState['upsellPending']> | null {
+    const gap = Math.round((threshold - current) * 1000) / 1000;
+    if (!(gap > 0)) return null;
+
+    if (type === 'weight') {
+      const target = products.find((p) => ['KG', 'GR'].includes(normalizeProductUnit(p.unit)));
+      if (!target) return null;
+      const unit = normalizeProductUnit(target.unit);
+      const currentQty = Number(target.quantity) || 0;
+      const targetQty = unit === 'GR'
+        ? Math.round((currentQty + gap * 1000) * 1000) / 1000
+        : Math.round((currentQty + gap) * 1000) / 1000;
+      if (!(targetQty > currentQty)) return null;
+      return {
+        productName: target.product_name,
+        currentQty,
+        targetQty,
+        unit,
+        threshold,
+        thresholdType: 'weight',
+      };
+    }
+
+    if (type === 'quantity') {
+      const target = products.find((p) => ['ADET', 'TANE', 'PAKET', 'KOLI', 'TEPSI', 'PALET'].includes(normalizeProductUnit(p.unit)));
+      if (!target || !Number.isInteger(gap)) return null;
+      const currentQty = Number(target.quantity) || 0;
+      const targetQty = currentQty + gap;
+      if (!(targetQty > currentQty)) return null;
+      return {
+        productName: target.product_name,
+        currentQty,
+        targetQty,
+        unit: normalizeProductUnit(target.unit),
+        threshold,
+        thresholdType: 'quantity',
+      };
+    }
+
+    return null;
+  }
+
+  private async maybeHandlePostDekontInfo(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone' || !sessionState.postDekontInfoPending) return null;
+    if (input.incomingAttachment) return null;
+
+    const compact = foldTr(lastMessage).replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const isQuestion = /\?|(ne\s+zaman|nasil|ne\s*kadar|nerede|hangi|miyim|misin|musun|muyum)|\b(mi|mu|mü)\b/i.test(lastMessage);
+    const looksLikeBirthday = /\b(19|20)\d{2}\b/.test(lastMessage) || /(dogum|birthday)/i.test(compact);
+    const wordCount = compact ? compact.split(/\s+/).length : 0;
+    if (isQuestion || looksLikeBirthday || wordCount === 0 || wordCount > 4) return null;
+
+    const orderId = sessionState.postDekontInfoOrderId || (await this.getSessionOrderId(sessionId));
+    if (!orderId) return null;
+    const { data: orderRow } = await this.supabase.db
+      .from('orders')
+      .select('id, order_number, payment_method, payment_status, customer_name')
+      .eq('id', orderId)
+      .maybeSingle();
+    const order = orderRow as Record<string, unknown> | null;
+    if (!order) return null;
+    if (String(order.payment_method || '').toLowerCase() !== 'iban') return null;
+    if (!['dekont_alindi', 'paid'].includes(String(order.payment_status || '').toLowerCase())) return null;
+
+    await this.patchSessionState(sessionId, {
+      postDekontInfoPending: undefined,
+      postDekontInfoOrderId: undefined,
+    });
+    sessionState.postDekontInfoPending = false;
+    sessionState.postDekontInfoOrderId = undefined;
+
+    const orderNumber = String(order.order_number || '').trim();
+    const birthdayPhone = (sessionState.phone || input.phone || '').trim();
+    const knownBirthday = birthdayPhone
+      ? await this.hasKnownBirthday(input.tenantId, birthdayPhone).catch(() => false)
+      : false;
+    const parts = [orderNumber ? `Sipariş numaranız: #${orderNumber}.` : 'Siparişiniz alındı.'];
+    if (!knownBirthday) {
+      parts.push('Efendim doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.');
+    }
+    return {
+      reply: parts.join(' '),
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'ORDER',
+    };
+  }
+
+  private async maybeHandlePendingUpsell(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const pending = sessionState.upsellPending;
+    if (!pending) return null;
+
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const assistantFolded = foldTr(lastAssistant);
+    const stillOffering = /tamamla|kargo[^.!?\n]{0,30}ucretsiz|ucretsiz[^.!?\n]{0,30}kargo/.test(assistantFolded);
+    if (!stillOffering) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined });
+      sessionState.upsellPending = undefined;
+      return null;
+    }
+
+    const compact = foldTr(lastMessage).replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const negative = /(hayir|yok|gerek yok|istemiyorum|vazgec|bosver|olmaz|degil)/.test(compact);
+    const wordCount = compact ? compact.split(/\s+/).length : 0;
+    const affirmative = !negative && !/[?]/.test(lastMessage) && wordCount > 0 && wordCount <= 4 &&
+      /(evet|tamam|olur|kabul|peki|oldu|isterim|yapalim|ekle)/.test(compact);
+
+    if (!affirmative && !negative) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined });
+      sessionState.upsellPending = undefined;
+      return null;
+    }
+
+    const products = this.normalizeUpsellProducts(sessionState.products);
+    if (!products.length) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined });
+      sessionState.upsellPending = undefined;
+      return null;
+    }
+
+    const targetIndex = products.findIndex(
+      (p) => foldTr(p.product_name) === foldTr(pending.productName),
+    );
+    const nextStep = this.upsellNextStep(sessionState);
+
+    if (negative) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined });
+      sessionState.upsellPending = undefined;
+      const unit = this.upsellUnitLabel(pending.unit);
+      return {
+        reply: `Peki efendim, ${this.formatUpsellQty(pending.currentQty)} ${unit} ${pending.productName} olarak devam ediyorum.${nextStep ? ' ' + nextStep : ''}`,
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'ORDER',
+      };
+    }
+
+    if (targetIndex < 0) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined });
+      sessionState.upsellPending = undefined;
+      return null;
+    }
+
+    products[targetIndex] = { ...products[targetIndex], quantity: pending.targetQty };
+    const updatedProducts = products.map((p) => ({
+      product_name: p.product_name,
+      quantity: Number(p.quantity) || 0,
+      unit: normalizeProductUnit(p.unit),
+    }));
+    await this.patchSessionState(sessionId, {
+      products: updatedProducts,
+      upsellPending: undefined,
+    });
+    sessionState.products = updatedProducts;
+    sessionState.upsellPending = undefined;
+
+    const unit = this.upsellUnitLabel(pending.unit);
+    let quoteLine = '';
+    try {
+      const quote = await this.pricing.quote(input.tenantId, updatedProducts);
+      if (quote.total > 0) {
+        quoteLine = ` Yeni toplam: ${quote.total.toLocaleString('tr-TR')} TL.${quote.free_shipping ? ' Kargo ücretsiz.' : ''}`;
+      }
+    } catch {
+      /* fiyat özeti alınamazsa yine de miktar güncellemesini bildir */
+    }
+    return {
+      reply: `Harika, ${pending.productName} miktarını ${this.formatUpsellQty(pending.targetQty)} ${unit}'a tamamladım.${quoteLine}${nextStep ? ' ' + nextStep : ''}`,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'ORDER',
+    };
+  }
+
+  private upsellNextStep(sessionState: BrainSessionState): string {
+    const name = String(sessionState.customerName || '').trim();
+    if (!this.isCompleteCustomerName(name)) {
+      return 'Siparişi tamamlayabilmem için adınızı ve soyadınızı öğrenebilir miyim?';
+    }
+    if (!String(sessionState.address || '').trim() || !String(sessionState.city || '').trim() || !String(sessionState.district || '').trim()) {
+      return 'Teslimat için mahalle, sokak/cadde, ilçe ve il bilgilerini yazabilir misiniz?';
+    }
+    if (!String(sessionState.payment || '').trim()) {
+      return 'Ödeme yönteminizi öğrenebilir miyim? Havale/EFT ile mi, kapıda ödeme ile mi?';
+    }
+    return '';
+  }
+
+  private upsellUnitLabel(unit: string): string {
+    const key = normalizeProductUnit(unit);
+    const labels: Record<string, string> = {
+      KG: 'kg', GR: 'gr', PAKET: 'paket', ADET: 'adet', KOLI: 'koli', TEPSI: 'tepsi', SAP: 'sap', PALET: 'palet',
+    };
+    return labels[key] || key.toLocaleLowerCase('tr-TR');
+  }
+
+  private formatUpsellQty(value: number): string {
+    const n = Number(value) || 0;
+    return Number.isInteger(n) ? String(n) : n.toLocaleString('tr-TR');
   }
 
   private normalizeUpsellProducts(value: unknown): { product_name: string; quantity: number; unit?: string }[] {
@@ -3579,6 +3863,12 @@ export class AiBrainService {
     this.logger.log(
       `Dekont ${hasAttachment ? 'attachment' : 'claim'} handled for order ${order.id} (${input.channel})`,
     );
+    if (hasAttachment) {
+      await this.patchSessionState(sessionId, {
+        postDekontInfoPending: true,
+        postDekontInfoOrderId: order.id,
+      });
+    }
     const name = String(order.customer_name || '').trim();
     const reply = hasAttachment
       ? [

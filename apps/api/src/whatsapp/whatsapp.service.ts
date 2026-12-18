@@ -27,6 +27,17 @@ interface SessionHistoryItem {
 @Injectable()
 export class WhatsappService {
   private readonly logger = new Logger(WhatsappService.name);
+  private readonly batchDebounceMs = Math.max(400, Number(process.env.WHATSAPP_BATCH_MS || 1500) || 1500);
+  private readonly batchMaxWaitMs = Math.max(this.batchDebounceMs, Number(process.env.WHATSAPP_BATCH_MAX_MS || 4500) || 4500);
+  private readonly incomingBatches = new Map<string, {
+    tenantId: string;
+    phone: string;
+    profileName: string;
+    messages: WaMessage[];
+    firstAt: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>();
+  private readonly conversationQueues = new Map<string, Promise<void>>();
 
   constructor(
     private readonly config: ConfigService,
@@ -72,7 +83,7 @@ export class WhatsappService {
 
         for (const msg of messages) {
           try {
-            await this.processMessage(tenantId, msg, profileName);
+            await this.enqueueMessage(tenantId, msg, profileName);
           } catch (e) {
             const err = e as Error;
             this.logger.error(`WhatsApp mesaj isleme hatasi: ${err.message}`);
@@ -101,7 +112,7 @@ export class WhatsappService {
     return this.config.get<string>('DEFAULT_TENANT_ID') || null;
   }
 
-  private async processMessage(tenantId: string, msg: WaMessage, profileName: string) {
+  private async enqueueMessage(tenantId: string, msg: WaMessage, profileName: string) {
     if (!msg?.from) return;
 
     const messageId = String(msg.id || '');
@@ -114,40 +125,117 @@ export class WhatsappService {
     }
 
     const phone = this.normalizePhone(String(msg.from));
-    const convId = await this.conversations.findOrCreate(tenantId, phone);
-
-    if (msg.type === 'image' || msg.type === 'document') {
-      await this.processMedia(tenantId, msg, profileName, convId, phone);
-      return;
+    const key = `${tenantId}:${phone}`;
+    let batch = this.incomingBatches.get(key);
+    if (!batch) {
+      batch = {
+        tenantId,
+        phone,
+        profileName,
+        messages: [],
+        firstAt: Date.now(),
+        timer: null,
+      };
+      this.incomingBatches.set(key, batch);
     }
+    if (profileName) batch.profileName = profileName;
+    batch.messages.push(msg);
 
-    if (msg.type !== 'text') {
-      this.logger.log(`WhatsApp desteklenmeyen mesaj tipi: ${msg.type}`);
-      return;
+    if (batch.timer) clearTimeout(batch.timer);
+    const elapsed = Date.now() - batch.firstAt;
+    const delay = Math.max(0, Math.min(this.batchDebounceMs, this.batchMaxWaitMs - elapsed));
+    batch.timer = setTimeout(() => {
+      void this.flushBatch(key);
+    }, delay);
+  }
+
+  private async flushBatch(key: string) {
+    const batch = this.incomingBatches.get(key);
+    if (!batch) return;
+    this.incomingBatches.delete(key);
+    if (batch.timer) clearTimeout(batch.timer);
+
+    const { tenantId, phone, profileName, messages } = batch;
+    await this.runSerialized(key, async () => {
+      try {
+        const convId = await this.conversations.findOrCreate(tenantId, phone);
+        let textBatch: WaMessage[] = [];
+        const flushText = async () => {
+          if (!textBatch.length) return;
+          const pending = textBatch;
+          textBatch = [];
+          await this.processTextBatch(tenantId, phone, convId, pending, profileName);
+        };
+
+        for (const msg of messages) {
+          if (msg.type === 'text') {
+            textBatch.push(msg);
+            continue;
+          }
+          await flushText();
+          if (msg.type === 'image' || msg.type === 'document') {
+            await this.processMedia(tenantId, msg, profileName, convId, phone);
+          } else {
+            this.logger.log(`WhatsApp desteklenmeyen mesaj tipi: ${msg.type}`);
+          }
+        }
+        await flushText();
+      } catch (e) {
+        const err = e as Error;
+        this.logger.error(`WhatsApp batch isleme hatasi: ${err.message}`);
+        await this.channelHealth.record(tenantId, 'whatsapp', false, {
+          error: err.message,
+          errorCode: 'WA_PROCESS',
+        });
+      }
+    });
+  }
+
+  private async runSerialized(key: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.conversationQueues.get(key) || Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    const tracked = run.catch(() => undefined);
+    this.conversationQueues.set(key, tracked);
+    try {
+      await run;
+    } finally {
+      if (this.conversationQueues.get(key) === tracked) this.conversationQueues.delete(key);
     }
+  }
 
-    const text = String(msg.text?.body || '').trim();
-    if (!text) return;
+  private async processTextBatch(
+    tenantId: string,
+    phone: string,
+    convId: string,
+    msgs: WaMessage[],
+    profileName: string,
+  ) {
+    const texts = msgs
+      .map((m) => String(m.text?.body || '').trim())
+      .filter(Boolean);
+    if (!texts.length) return;
+
+    const text = texts.join('\n');
+    const lastMessageId = String(msgs[msgs.length - 1]?.id || '');
 
     const { sessionId, history } = await this.loadSession(tenantId, phone);
-    // Son AI cevabı zaten vedaysa "iyi günler" için boş cevap dönecek.
-    // Bu durumda typing göstergesi başlatma; WhatsApp'ta typing_off API'si yok.
     if (!this.isClosingWithoutReply(text, history)) {
-      void this.whatsapp.markReadAndTyping(tenantId, messageId).catch(() => undefined);
+      void this.whatsapp.markReadAndTyping(tenantId, lastMessageId).catch(() => undefined);
     }
 
-    await this.conversations.addMessage({
-      tenantId,
-      conversationId: convId,
-      direction: 'incoming',
-      body: text,
-    });
+    for (const part of texts) {
+      await this.conversations.addMessage({
+        tenantId,
+        conversationId: convId,
+        direction: 'incoming',
+        body: part,
+      });
+    }
 
-    const resetCommand = isResetCommand(text);
+    const resetCommand = texts.some((part) => isResetCommand(part));
     const isNewSession = history.length === 0;
     let welcomeBody = '';
 
-    // Yeni oturumda karşılama; "yeni oturum" komutunda aşağıda reset sonrası tek kez gönderilir.
     if (isNewSession && !resetCommand) {
       welcomeBody = await this.sendWelcome(tenantId, phone, convId, sessionId);
     }

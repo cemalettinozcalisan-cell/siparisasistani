@@ -898,7 +898,7 @@ export class OrderEngineService {
   async updateCargo(orderId: string, cargoCompany: string, trackingNumber: string): Promise<void> {
     const { data: order } = await this.supabase.db
       .from('orders')
-      .select('tenant_id, order_number, customer_phone, customer_id, id')
+      .select('tenant_id, order_number, customer_phone, customer_name, customer_id, channel, source, id')
       .eq('id', orderId)
       .single();
 
@@ -928,34 +928,56 @@ export class OrderEngineService {
       metadata: { cargo_company: cargoCompany, tracking_number: trackingNumber },
     });
 
-    // Send WhatsApp notification to customer
+    // Kargo bildirimi: siparişin geldiği kanal öncelikli, sonra WhatsApp/SMS fallback.
     const { data: customer } = await this.supabase.db
       .from('customers')
       .select('name, phone')
       .eq('id', orderData.customer_id)
       .single();
 
-    if (customer) {
-      const customerName = (customer as any).name || 'Değerli Müşterimiz';
-      const customerPhone = (customer as any).phone;
-      const message = `Merhaba ${customerName}, #${orderData.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${cargoCompany}\nTakip No: ${trackingNumber}\n\nSiparişAsistanı`;
+    const customerName = (customer as any)?.name || orderData.customer_name || 'Değerli Müşterimiz';
+    const customerPhone = String((customer as any)?.phone || orderData.customer_phone || '').trim();
+    const orderChannel = String(orderData.channel || orderData.source || '').toLowerCase();
+    const message = `Merhaba ${customerName}, #${orderData.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${cargoCompany}\nTakip No: ${trackingNumber}\n\nSiparişAsistanı`;
 
-      if (customerPhone) {
-        // WhatsApp dene; başarısızsa SMS (FAZ 4).
-        let sent = false;
-        try {
-          const res = await this.outbound.send({ tenantId, channel: 'whatsapp', to: customerPhone, body: message, orderId });
-          sent = res.success;
-        } catch { /* yoksay */ }
-        if (!sent) {
-          try { await this.outbound.send({ tenantId, channel: 'sms', to: customerPhone, body: message, orderId }); } catch { /* yoksay */ }
+    let igSent = false;
+    if (orderChannel === 'instagram') {
+      try {
+        const { data: session } = await this.supabase.db
+          .from('conversation_sessions')
+          .select('phone')
+          .eq('tenant_id', tenantId)
+          .eq('order_id', orderId)
+          .eq('channel', 'instagram')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const igUserId = String((session as Record<string, unknown> | null)?.phone || '').trim();
+        if (igUserId) {
+          const res = await this.outbound.send({ tenantId, channel: 'instagram', to: igUserId, body: message, orderId });
+          igSent = res.success;
+          if (!res.success) this.logger.warn(`Instagram kargo bildirimi başarısız, WhatsApp/SMS fallback: ${res.error || ''}`);
         }
-        // Panel konuşma kaydı (best effort)
-        try {
-          const convId = await this.whatsapp.findOrCreate(tenantId, customerPhone);
-          await this.whatsapp.addMessage({ tenantId, conversationId: convId, direction: 'outgoing', body: message });
-        } catch { /* yoksay */ }
+      } catch (e) {
+        this.logger.warn(`Instagram kargo bildirimi hatası, WhatsApp/SMS fallback: ${(e as Error).message}`);
       }
+    }
+
+    if (!igSent && customerPhone) {
+      // WhatsApp dene; başarısızsa SMS.
+      let sent = false;
+      try {
+        const res = await this.outbound.send({ tenantId, channel: 'whatsapp', to: customerPhone, body: message, orderId });
+        sent = res.success;
+      } catch { /* yoksay */ }
+      if (!sent) {
+        try { await this.outbound.send({ tenantId, channel: 'sms', to: customerPhone, body: message, orderId }); } catch { /* yoksay */ }
+      }
+      // Panel konuşma kaydı (best effort)
+      try {
+        const convId = await this.whatsapp.findOrCreate(tenantId, customerPhone);
+        await this.whatsapp.addMessage({ tenantId, conversationId: convId, direction: 'outgoing', body: message });
+      } catch { /* yoksay */ }
     }
 
     this.eventBus.emit(SystemEvents.ORDER_SHIPPED, tenantId, {

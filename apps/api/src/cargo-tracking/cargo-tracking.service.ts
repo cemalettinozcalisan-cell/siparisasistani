@@ -4,6 +4,7 @@ import { SupabaseService } from '../common/supabase.client';
 import { TimelineService } from '../timeline/timeline.service';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { WhatsAppConversationsService } from '../whatsapp/conversations/conversations.service';
+import { OutboundService } from '../messages/outbound.service';
 import { CargoFirmFactory } from './cargo.factory';
 import { CargoShipmentRequest, CargoProviderNotConfiguredError } from './cargo-provider.interface';
 
@@ -47,6 +48,7 @@ export class CargoTrackingService {
     private readonly eventBus: EventBusService,
     private readonly factory: CargoFirmFactory,
     private readonly whatsapp: WhatsAppConversationsService,
+    private readonly outbound: OutboundService,
   ) {}
 
   /** Varsayılan kargo firmasını döner: ayar → ilk enabled entegrasyon → null */
@@ -286,7 +288,7 @@ export class CargoTrackingService {
     }
   }
 
-  /** Müşteriye takip bilgisi bildirimi (WhatsApp kuyruğa yazılır). */
+  /** Müşteriye takip bilgisi bildirimi: siparişin geldiği kanal öncelikli, WhatsApp/SMS fallback. */
   private async notifyCustomer(tenantId: string, order: Record<string, any>, company: string, trackingNumber: string): Promise<void> {
     try {
       const customerId = order.customer_id;
@@ -296,12 +298,47 @@ export class CargoTrackingService {
         .select('name, phone')
         .eq('id', customerId)
         .maybeSingle();
-      if (!customer?.phone) return;
+      const customerPhone = String(customer?.phone || order.customer_phone || '').trim();
+      const orderChannel = String(order.channel || '').toLowerCase();
+      if (!customerPhone && orderChannel !== 'instagram') return;
 
       const trackingUrl = getCargoTrackingUrl(company, trackingNumber);
-      const message = `Merhaba ${customer.name || 'Değerli Müşterimiz'}, #${order.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${company}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\n\nSiparişAsistanı`;
+      const message = `Merhaba ${customer?.name || order.customer_name || 'Değerli Müşterimiz'}, #${order.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${company}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\n\nSiparişAsistanı`;
 
-      const convId = await this.whatsapp.findOrCreate(tenantId, customer.phone);
+      // Instagram siparişinde önce Instagram DM; başarısızsa telefon varsa WhatsApp/SMS.
+      if (orderChannel === 'instagram') {
+        const { data: session } = await this.supabase.db
+          .from('conversation_sessions')
+          .select('phone')
+          .eq('tenant_id', tenantId)
+          .eq('order_id', order.id)
+          .eq('channel', 'instagram')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const igUserId = String((session as Record<string, unknown> | null)?.phone || '').trim();
+        if (igUserId) {
+          try {
+            const sent = await this.outbound.send({
+              tenantId,
+              channel: 'instagram',
+              to: igUserId,
+              body: message,
+              orderId: order.id,
+            });
+            if (sent.success) {
+              this.logger.log(`Instagram kargo bildirimi gönderildi: #${order.order_number}`);
+              return;
+            }
+            this.logger.warn(`Instagram kargo bildirimi başarısız, WhatsApp fallback: ${sent.error || ''}`);
+          } catch (e) {
+            this.logger.warn(`Instagram kargo bildirimi hatası, WhatsApp fallback: ${(e as Error).message}`);
+          }
+        }
+      }
+
+      if (!customerPhone) return;
+      const convId = await this.whatsapp.findOrCreate(tenantId, customerPhone);
       await this.whatsapp.addMessage({ tenantId, conversationId: convId, direction: 'outgoing', body: message });
     } catch (err) {
       this.logger.warn(`Müşteri kargo bildirimi gönderilemedi: ${(err as Error).message}`);

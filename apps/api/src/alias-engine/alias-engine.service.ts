@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
-import { normalizeProductName } from '../common/product-name';
+import { canonicalizeProductQuery, normalizeProductName } from '../common/product-name';
 
 /**
  * Ürün adı alias motoru.
@@ -21,7 +21,7 @@ export class AliasEngineService {
     matched: boolean;
     confidence: number;
   }> {
-    const clean = normalizeProductName(rawProductName);
+    const clean = canonicalizeProductQuery(rawProductName);
     if (!clean) return { productName: rawProductName, matched: false, confidence: 0 };
 
     const aliases = await this.getAliasMap(tenantId);
@@ -32,7 +32,7 @@ export class AliasEngineService {
 
     // "kangal sucuk / normal sucuk / kasap sucuk / acısız sucuk" gibi jenerik
     // ifadeler yalnızca tek bir non-SAP kangal sucuk ürünü varsa eşleşir.
-    if (/^(kangal|normal|kasap|acisiz)(\s+sucuk)?$/.test(clean)) {
+    if (/^(kangal|normal|kasap|klasik|acisiz)(\s+sucuk)?$/.test(clean)) {
       const candidates = new Set<string>();
       for (const [key, productName] of aliases) {
         const keyNorm = normalizeProductName(key);

@@ -10,7 +10,7 @@ import { OutboundService } from '../messages/outbound.service';
 import { ComplaintProcessorService } from '../complaint-processor/complaint-processor.service';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { ProductLookupService } from '../common/product-lookup.service';
-import { parseSaleTypes } from '../common/product-name';
+import { canonicalizeProductQuery, parseSaleTypes } from '../common/product-name';
 import { resolveTrCity, resolveTrDistrict } from '../geo/tr-geo';
 import { normalizeTrPhone } from '../common/phone';
 import { formatAddressWithLocation, missingAddressParts as findMissingAddressParts } from '../common/address';
@@ -223,8 +223,8 @@ export class OrderAiToolsService {
           if (!product_name) return { ok: false, error: 'ürün adı gerekli' };
           if (!isFinite(quantity) || quantity <= 0) return { ok: false, error: 'miktar pozitif olmalı' };
           // Sadece "sucuk" denirse çeşit tahmin etme; müşteriye sorulur.
-          const rawKey = normName(product_name);
-          const hasType = /kangal|sap|acısız|acisiz|acılı|acili|normal|dana|parmak|kuzu|ceviz|isot|bahar/.test(rawKey);
+          const rawKey = canonicalizeProductQuery(product_name);
+          const hasType = /kangal|sap|acısız|acisiz|acılı|acili|normal|klasik|dana|parmak|kuzu|ceviz|isot|bahar/.test(rawKey);
           if (rawKey === 'sucuk' || (rawKey.includes('sucuk') && !hasType)) {
             return { ok: false, error: 'Sucuk çeşidi belirtilmedi. Müşteriye hangi çeşit olduğunu sor (ör. kangal, dana parmak, acılı parmak). Müşteri sap istemedikçe sap seçeneklerini önerme.' };
           }
