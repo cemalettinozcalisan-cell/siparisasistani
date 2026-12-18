@@ -26,7 +26,7 @@ const ORDER_TOOL: any = {
     'add_item {product_name, quantity, unit} (her urun icin; unit: KG|GR|PAKET|ADET|KOLI|TEPSI), ' +
     'set_address {address, city, district} (teslimat adresi; il ve ilçe zorunlu), ' +
     'set_payment {payment} (iban|website|paytr|iyzico|cash_on_delivery|kapida_kart), ' +
-    'set_invoice {company_name, tax_number} (fatura icin firma adi/vergi no), ' +
+    'set_invoice {company_name, tax_number, tax_office} (fatura icin firma adi, vergi no/TCKN ve vergi dairesi), ' +
     'confirm_order {} (musteri ACIKCA onaylayinca), ' +
     'send_payment_info {} (havale/IBAN ve siparis bilgisini WhatsApp ile gonder; IBAN i tek tek OKUMA). ' +
     'Ayrica: escalate {} (insana devret), sleep {} (görusmeyi kapat). ' +

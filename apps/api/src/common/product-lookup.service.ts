@@ -1,14 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from './supabase.client';
 import { AliasEngineService } from '../alias-engine/alias-engine.service';
+import { normalizeProductName, tokenSimilarity } from './product-name';
 
 /**
  * Ürün adı → tek kanonik ürün satırı.
- * Aynı isimde birden çok kayıt varsa en düşük fiyatlı aktif kayıt seçilir.
- * Katalog (AI prompt) ve sipariş motoru aynı satırı kullanır; toplam 0 hatası önlenir.
+ * Katmanlı çözümleme: normalize tam ad → açık alias → benzersiz/yüksek güvenli
+ * yazım toleransı. Belirsiz veya eşleşmeyen isimlerde null döner; rastgele/ucuz
+ * ürün seçmez.
  */
 @Injectable()
 export class ProductLookupService {
+  private readonly logger = new Logger(ProductLookupService.name);
+
   constructor(
     private readonly supabase: SupabaseService,
     private readonly aliasEngine: AliasEngineService,
@@ -26,7 +30,7 @@ export class ProductLookupService {
     const rows = (data || []) as Record<string, unknown>[];
     const byName = new Map<string, Record<string, unknown>>();
     for (const row of rows) {
-      const key = String(row.product_name || '').trim().toLocaleLowerCase('tr-TR');
+      const key = normalizeProductName(row.product_name);
       if (!key) continue;
       const current = byName.get(key);
       if (!current || Number(row.price || 0) < Number(current.price || 0)) {
@@ -39,40 +43,83 @@ export class ProductLookupService {
   }
 
   async findByName(tenantId: string, name: string): Promise<Record<string, unknown> | null> {
-    let clean = String(name || '').trim();
+    const clean = String(name || '').trim();
     if (!clean) return null;
 
-    // "sucuk" tek başına belirsiz: çeşit sorulmalı, varsayılan ürün seçilmemeli.
-    const key = clean.toLocaleLowerCase('tr-TR');
-    const hasType = /kangal|sap|acısız|acisiz|acılı|acili|normal|dana|parmak|kuzu|ceviz|isot|bahar/.test(key);
-    if (key === 'sucuk' || (key.includes('sucuk') && !hasType)) return null;
+    const normalized = normalizeProductName(clean);
+    if (!normalized) return null;
 
-    // Alias: sap/acısız/normal/kangal sucuk -> kanonik ürün (örn. Kangal Sucuk).
+    // "sucuk" tek başına belirsiz: çeşit sorulmalı, varsayılan ürün seçilmemeli.
+    const hasType = /kangal|sap|acisiz|acili|normal|dana|parmak|kuzu|ceviz|isot|bahar|kasap/.test(normalized);
+    if (normalized === 'sucuk' || (normalized.includes('sucuk') && !hasType)) return null;
+
+    const products = await this.listActive(tenantId);
+    if (!products.length) return null;
+
+    const findExact = (query: string) => {
+      const matches = products.filter((p) => normalizeProductName(p.product_name) === query);
+      if (!matches.length) return null;
+      return matches.sort((a, b) => Number(a.price || 0) - Number(b.price || 0))[0];
+    };
+
+    // 1) Normalize tam ürün adı
+    const exact = findExact(normalized);
+    if (exact) return exact;
+
+    // 2) Panelde kayıtlı açık alias (rename sonrası eski ad dahil)
     try {
       const resolved = await this.aliasEngine.resolve(tenantId, clean);
-      if (resolved.matched) clean = resolved.productName;
-    } catch { /* yoksay */ }
+      if (resolved.matched && resolved.confidence >= 95) {
+        const byAlias = findExact(normalizeProductName(resolved.productName));
+        if (byAlias) return byAlias;
+      }
+    } catch {
+      /* alias hatası ürün çözümünü engellemesin */
+    }
 
-    const { data } = await this.supabase.db
-      .from('products')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('active', true)
-      .is('deleted_at', null)
-      .eq('product_name', clean)
-      .order('price', { ascending: true })
-      .limit(1);
-    if (data && data.length > 0) return (data[0] as Record<string, unknown>) || null;
+    // 3) Kontrollü yazım toleransı: tüm sorgu kelimeleri eşleşmeli, tek güçlü aday olmalı.
+    const queryTokens = this.tokens(normalized);
+    if (!queryTokens.length) return null;
 
-    const fallback = await this.supabase.db
-      .from('products')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('active', true)
-      .is('deleted_at', null)
-      .ilike('product_name', `%${clean}%`)
-      .order('price', { ascending: true })
-      .limit(1);
-    return ((fallback.data?.[0] as Record<string, unknown> | undefined) || null);
+    const scored: { product: Record<string, unknown>; score: number }[] = [];
+    for (const product of products) {
+      const productNorm = normalizeProductName(product.product_name);
+      const productTokens = this.tokens(productNorm);
+      if (!productTokens.length) continue;
+      // Müşteri açıkça "sap" demediyse SAP paketlerini adaylara karıştırma.
+      if (!queryTokens.includes('sap') && productTokens.includes('sap')) continue;
+
+      const tokenScores = queryTokens.map((qt) => {
+        const best = Math.max(...productTokens.map((pt) => tokenSimilarity(qt, pt)));
+        return best;
+      });
+      const weakest = Math.min(...tokenScores);
+      if (weakest < 0.78) continue;
+      const score = tokenScores.reduce((sum, value) => sum + value, 0) / tokenScores.length;
+      if (score < 0.82) continue;
+      scored.push({ product, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    if (!scored.length) return null;
+    if (scored.length > 1 && scored[0].score - scored[1].score < 0.08) {
+      this.logger.log(`Ürün adı belirsiz, otomatik seçim yapılmadı: "${clean}"`);
+      return null;
+    }
+    this.logger.log(
+      `Ürün yazım toleransıyla eşleşti: "${clean}" → "${scored[0].product.product_name}" (${scored[0].score.toFixed(2)})`,
+    );
+    return scored[0].product;
+  }
+
+  private tokens(normalized: string): string[] {
+    return normalized
+      .split(/\s+/)
+      .map((token) => {
+        if (token === 'gram' || token === 'grams') return 'gr';
+        if (token === 'kilo' || token === 'kilogram') return 'kg';
+        return token;
+      })
+      .filter(Boolean);
   }
 }

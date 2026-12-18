@@ -482,10 +482,11 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
     }),
     llm.tool({
       name: 'set_invoice',
-      description: 'Fatura bilgisini (firma adı / vergi no) kaydeder. Fatura modülü pasif; gereksizse çağırma.',
+      description: 'Fatura bilgisini (firma adı, vergi no/TCKN, vergi dairesi) kaydeder. Fatura prompt kuralına göre sorulduğunda çağır.',
       parameters: z.object({
         company_name: z.string().optional().describe('Firma adı'),
-        tax_number: z.string().optional().describe('Vergi no / VKN'),
+        tax_number: z.string().optional().describe('Vergi no / VKN veya TCKN'),
+        tax_office: z.string().optional().describe('Vergi dairesi'),
       }),
       execute: async (args) => call('set_invoice', args as Record<string, unknown>),
     }),

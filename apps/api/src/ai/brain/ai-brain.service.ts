@@ -10,6 +10,8 @@ import { OrderPricingService, OrderPricingQuote } from '../../order-engine/order
 import { ComplaintProcessorService } from '../../complaint-processor/complaint-processor.service';
 import { CargoTrackingService } from '../../cargo-tracking/cargo-tracking.service';
 import { SupabaseService } from '../../common/supabase.client';
+import { ProductLookupService } from '../../common/product-lookup.service';
+import { normalizeProductUnit } from '../../common/product-name';
 import { ChannelHealthService } from '../../channel-health/channel-health.service';
 import { parseBirthday, parseBirthdayIntent } from '../order-normalize';
 import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './whatsapp-order';
@@ -65,6 +67,8 @@ interface BrainSessionState {
   birthdaySaved?: boolean;
   businessConfirmed?: boolean;
   companyName?: string;
+  identityNumber?: string;
+  taxOffice?: string;
   customerName?: string;
   phone?: string;
   address?: string;
@@ -205,6 +209,7 @@ export class AiBrainService {
     private readonly supabase: SupabaseService,
     private readonly complaintProcessor: ComplaintProcessorService,
     private readonly channelHealth: ChannelHealthService,
+    private readonly productLookup: ProductLookupService,
   ) {}
 
   async process(input: BrainInput): Promise<BrainOutput> {
@@ -682,7 +687,13 @@ export class AiBrainService {
     const address = String(parsed.address || rawCustomer.address || sessionState.address || '').trim();
     const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || sessionState.city || '').trim();
     const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || sessionState.district || '').trim();
-    const companyName = String(rawCustomer.company_name || sessionState.companyName || '').trim();
+    const companyName = String(rawCustomer.company_name || rawCustomer.companyName || sessionState.companyName || '').trim();
+    const identityNumber = String(
+      rawCustomer.identity_number || rawCustomer.identityNumber || sessionState.identityNumber || '',
+    ).replace(/[^\d]/g, '');
+    const taxOffice = String(
+      rawCustomer.tax_office || rawCustomer.taxOffice || sessionState.taxOffice || '',
+    ).trim();
     const effectiveProducts = ((parsed.products && parsed.products.length > 0)
       ? parsed.products
       : (sessionState.products || []))
@@ -718,6 +729,9 @@ export class AiBrainService {
       address: address || undefined,
       city: city || undefined,
       district: district || undefined,
+      company_name: companyName || undefined,
+      identity_number: identityNumber || undefined,
+      tax_office: taxOffice || undefined,
     };
     parsed.products = effectiveProducts;
     parsed.payment = normalizedPayment || (paymentResolution.status === 'none' ? parsed.payment : '');
@@ -744,7 +758,8 @@ export class AiBrainService {
       city: city || undefined,
       district: district || undefined,
       company_name: companyName || undefined,
-      identity_number: rawCustomer.identity_number ? String(rawCustomer.identity_number) : undefined,
+      identity_number: identityNumber || undefined,
+      tax_office: taxOffice || undefined,
     };
 
     // Metin kanallarinda "evet/tamam" tek basina final onay degildir; once son
@@ -788,10 +803,12 @@ export class AiBrainService {
 
     const nameChanged = !!effectiveName && effectiveName !== String(sessionState.customerName || '').trim();
     const invalidNameCleared = !effectiveName && !!String(sessionState.customerName || '').trim();
-    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || invalidNameCleared || (input.channel === 'instagram' && effectivePhone)) {
+    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || invalidNameCleared || companyName || identityNumber || taxOffice || (input.channel === 'instagram' && effectivePhone)) {
       await this.patchSessionState(sessionId, {
         ...(businessConfirmed ? { businessConfirmed: true } : {}),
         ...(companyName ? { companyName } : {}),
+        ...(identityNumber ? { identityNumber } : {}),
+        ...(taxOffice ? { taxOffice } : {}),
         ...(effectiveName ? { customerName: effectiveName } : invalidNameCleared ? { customerName: '' } : {}),
         ...(input.channel === 'instagram' && effectivePhone ? { phone: effectivePhone } : {}),
         ...(knownUnknownParts.length ? { addressUnknownParts: knownUnknownParts } : {}),
@@ -898,6 +915,38 @@ export class AiBrainService {
     if (instagramPhoneMissing) {
       parsed.confirmed = false;
       parsed.reply = 'Teslimat i\u00e7in telefon numaran\u0131z\u0131 alabilir miyim?';
+    }
+
+    // Ürün adı ve birim doğrulaması: katalogda net eşleşmeyen veya satış tipi
+    // olmayan birimle sipariş oluşmasını engelle; eşleşen adı kanonikleştir.
+    let productBlocked = false;
+    if (orderFlow && parsed.products?.length && !infoRequest && !closingMessage) {
+      let blockReply = '';
+      for (const p of parsed.products) {
+        const rawName = String(p.product_name || '').trim();
+        const unit = normalizeProductUnit(p.unit);
+        const resolved = rawName ? await this.productLookup.findByName(input.tenantId, rawName) : null;
+        if (!resolved) {
+          productBlocked = true;
+          blockReply = rawName
+            ? `"${rawName}" ürününü katalogda net olarak bulamadım. Hangi ürünü istediğinizi tekrar yazabilir misiniz?`
+            : 'Hangi ürünü istediğinizi tekrar yazabilir misiniz?';
+          break;
+        }
+        const canonical = String(resolved.product_name || rawName).trim();
+        const saleTypes = parseSaleTypes(resolved.sale_types);
+        if (saleTypes.length && !saleTypes.includes(unit)) {
+          productBlocked = true;
+          blockReply = `"${canonical}" için ${unit} satış tipi tanımlı değil. Kullanılabilir birim(ler): ${saleTypes.join(', ')}. Hangi birimden istersiniz?`;
+          break;
+        }
+        p.product_name = canonical;
+        p.unit = unit;
+      }
+      if (productBlocked) {
+        parsed.confirmed = false;
+        parsed.reply = blockReply;
+      }
     }
 
     // Kargo/toplamı yalnızca özet/onay/sipariş sonucu veya açık fiyat sorusunda göster.
@@ -1101,7 +1150,7 @@ export class AiBrainService {
       }
 
       // Sipariş sonrası değişiklik: onaylı ve geçerliyse mevcut siparişle farkı kontrol et.
-      if (parsed.confirmed && normalizedPayment && validation.valid && !addressBlocked && !infoRequest) {
+      if (parsed.confirmed && normalizedPayment && validation.valid && !addressBlocked && !infoRequest && !productBlocked) {
         try {
           const orderInput = this.parser.toOrderInput(parsed, input.channel);
           orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
@@ -1333,7 +1382,7 @@ export class AiBrainService {
       };
     }
 
-    if (validation.valid && parsed.confirmed && (!orderContextId || wantsNew) && !addressBlocked && !paymentBlocked && !infoRequest && !!normalizedPayment) {
+    if (validation.valid && parsed.confirmed && (!orderContextId || wantsNew) && !addressBlocked && !paymentBlocked && !infoRequest && !productBlocked && !!normalizedPayment) {
       try {
         const orderInput = this.parser.toOrderInput(parsed, input.channel);
         orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
@@ -2781,6 +2830,9 @@ export class AiBrainService {
     if (!['awaiting_dekont', 'dekont_alindi', 'waiting'].includes(paymentStatus)) return null;
 
     const folded = foldTr(lastMessage);
+    const paymentCue = /(dekont|odeme|havale|eft|iban|para|ucret|tutar)/.test(folded);
+    const otherCue = /(urun|kargo|siparis|paket|hediye)/.test(folded);
+    if (otherCue && !paymentCue) return null;
     const pendingAck = /(birazdan|biraz\s*sonra|gonderince|gönderince|gonderecegim|göndereceğim|gondereyim|göndereyim|atacagim|atacağım|atarim|atarım|atayim|atayım|odeyince|ödeyince|yazarim|yazarım|bilgi\s*veririm|dekont|havale|eft|iban|gonderdim|gönderdim|tamam|tamamdir|tamamdır|olur|peki)/i.test(folded);
     if (!pendingAck) return null;
 
@@ -3465,16 +3517,26 @@ export class AiBrainService {
   }
 
   private async maybeHandleDekont(input: BrainInput, lastMessage: string, sessionId: string): Promise<BrainOutput | null> {
-    // Yalnızca TAMAMLANMIŞ eylem: "attım / gönderdim / ödedim / havale yaptım".
-    // "dekontu atayım / atacağım / göndereceğim" gibi gelecek zaman EŞLEŞMEZ.
-    if (!isDekontSent(lastMessage)) return null;
+    const hasAttachment = !!input.incomingAttachment;
+    if (!hasAttachment) {
+      // Yalnızca TAMAMLANMIŞ eylem: "attım / gönderdim / ödedim / havale yaptım".
+      // "dekontu atayım / atacağım / göndereceğim" gibi gelecek zaman EŞLEŞMEZ.
+      if (!isDekontSent(lastMessage)) return null;
+      // "ürünü gönderdim / siparişi gönderdim" gibi ödeme dışı gönderim beyanlarını ayır.
+      const folded = foldTr(lastMessage);
+      const paymentCue = /(dekont|odeme|havale|eft|iban|para|ucret|tutar)/.test(folded);
+      const otherCue = /(urun|kargo|siparis|paket|hediye)/.test(folded);
+      if (otherCue && !paymentCue) return null;
+    }
 
     // Önce BU oturumun siparişi (yanlış/eski siparişe bulaşmayı önler).
     const sessionOrderId = await this.getSessionOrderId(sessionId);
     let order: { id: string; order_number?: string; customer_name?: string } | null = null;
 
     if (sessionOrderId) {
-      const handled = await this.orderEngine.markDekontReceived(sessionOrderId, 'auto');
+      const handled = hasAttachment
+        ? await this.orderEngine.markDekontReceived(sessionOrderId, 'auto')
+        : await this.orderEngine.recordDekontClaim(sessionOrderId);
       if (!handled) return null; // bu oturumun siparişi uygun değil → telefon yedeğine DÜŞME
       const { data } = await this.supabase.db
         .from('orders')
@@ -3508,27 +3570,25 @@ export class AiBrainService {
         };
       }
       order = pending[0];
-      const handled = await this.orderEngine.markDekontReceived(order.id, 'auto');
+      const handled = hasAttachment
+        ? await this.orderEngine.markDekontReceived(order.id, 'auto')
+        : await this.orderEngine.recordDekontClaim(order.id);
       if (!handled) return null;
     }
 
-    this.logger.log(`Dekont detected in conversation for order ${order.id} (${input.channel})`);
+    this.logger.log(
+      `Dekont ${hasAttachment ? 'attachment' : 'claim'} handled for order ${order.id} (${input.channel})`,
+    );
     const name = String(order.customer_name || '').trim();
-    const orderNumber = String(order.order_number || '').trim();
-    const skipMemory = await this.getSkipMemory(sessionId);
-    const knownBirthday = !skipMemory && (await this.hasKnownBirthday(input.tenantId, input.phone));
-    const reply = [
-      `Siparişiniz oluşturuldu${name ? ', sayın ' + name : ''}.`,
-      orderNumber ? `Sipariş numaranız: ${orderNumber}.` : '',
-      knownBirthday
-        ? ''
-        : `${customerSalutation(name)} bu arada doğum gününüzde sizi mutlu edecek küçük bir sürprizimiz var; doğum tarihinizi bizimle paylaşırsanız size özel indirimlerimizden faydalanabilirsiniz.`,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    const reply = hasAttachment
+      ? [
+          `Dekontunuzu aldım${name ? ', sayın ' + name : ''}.`,
+          'Ödemeniz kontrol edildikten sonra siparişiniz onaylanıp hazırlanacak; kargoya verildiğinde takip bilgisini paylaşacağız.',
+        ].join(' ')
+      : 'Ödeme için teşekkür ederiz efendim, dekontu gönderebilir misiniz?';
 
     // Bu tur AI çağrısı yapmadan döndüğü için audit'e elle yazılır; böylece yapısal
-    // geçmiş ve panel/replay "Siparişiniz oluştu + no" turunu görür.
+    // geçmiş ve panel/replay ilgili turu görür.
     try {
       await this.supabase.db.from('ai_audit_logs').insert({
         tenant_id: input.tenantId,
@@ -3536,8 +3596,20 @@ export class AiBrainService {
         model: 'system',
         provider: 'system',
         user_message: lastMessage,
-        raw_response: JSON.stringify({ intent: 'ORDER', payment: 'IBAN', confirmed: true, reply }),
-        parsed_json: { intent: 'ORDER', payment: 'IBAN', confirmed: true, reply },
+        raw_response: JSON.stringify({
+          intent: 'ORDER',
+          payment: 'IBAN',
+          confirmed: hasAttachment,
+          paymentStatus: hasAttachment ? 'dekont_alindi' : 'awaiting_dekont',
+          reply,
+        }),
+        parsed_json: {
+          intent: 'ORDER',
+          payment: 'IBAN',
+          confirmed: hasAttachment,
+          paymentStatus: hasAttachment ? 'dekont_alindi' : 'awaiting_dekont',
+          reply,
+        },
         confidence: 90,
         latency_ms: 0,
         success: true,

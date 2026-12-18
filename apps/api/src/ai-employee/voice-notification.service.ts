@@ -405,9 +405,7 @@ export class VoiceNotificationService {
         + `${price ? ' Yeni toplam ' + price + '.' : ''}`;
     }
     if (eventType === 'ORDER_PAYMENT_CONFIRMED') {
-      return `${sal}, ${num ? num + ' numaralı ' : ''}siparişin havale ödemesi tamamlandı, lütfen kontrol edin.`
-        + `${cust ? ' Müşteri ' + cust + '.' : ''}`
-        + `${price ? ' Tutar ' + price + '.' : ''}`;
+      return `${sal}, ${num ? num + ' numaralı ' : ''}${cust ? cust + ' adına verilen ' : ''}${price ? price + ' tutarındaki ' : ''}siparişin ödeme dekontu müşteri tarafından gönderildi, lütfen kontrol eder misiniz?`;
     }
     if (eventType === 'ORDER_CANCELLED') {
       return `${sal}, ${num ? num + ' nolu ' : ''}sipariş müşteri tarafından iptal edildi.`

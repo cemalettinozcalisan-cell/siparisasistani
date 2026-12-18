@@ -65,24 +65,27 @@ export class OrderEngineService {
       if (input.customer.name) patch.name = input.customer.name;
       if (input.customer.company_name) patch.company_name = input.customer.company_name;
       if (input.customer.identity_number) patch.identity_number = input.customer.identity_number;
+      if (input.customer.tax_office) patch.tax_office = input.customer.tax_office;
       if (Object.keys(patch).length) {
         await this.supabase.db.from('customers').update(patch).eq('id', existing.id);
       }
       return existing;
     }
 
+    const customerInsert: Record<string, unknown> = {
+      tenant_id: tenantId,
+      name: input.customer.name,
+      phone,
+
+      address: [input.customer.address, input.customer.district].filter(Boolean).join(', ') || null,
+      city: input.customer.city || null,
+      company_name: input.customer.company_name || null,
+      identity_number: input.customer.identity_number || null,
+    };
+    if (input.customer.tax_office) customerInsert.tax_office = input.customer.tax_office;
     const { data: created, error } = await this.supabase.db
       .from('customers')
-      .insert({
-        tenant_id: tenantId,
-        name: input.customer.name,
-        phone,
-
-        address: [input.customer.address, input.customer.district].filter(Boolean).join(', ') || null,
-        city: input.customer.city || null,
-        company_name: input.customer.company_name || null,
-        identity_number: input.customer.identity_number || null,
-      })
+      .insert(customerInsert)
       .select('id, name, phone')
       .single();
 
@@ -281,6 +284,9 @@ export class OrderEngineService {
       if (newPhone) customerPatch.phone = newPhone;
       if (newAddress) customerPatch.address = newAddress;
       if (newCity) customerPatch.city = newCity;
+      if (input.customer.company_name) customerPatch.company_name = input.customer.company_name;
+      if (input.customer.identity_number) customerPatch.identity_number = input.customer.identity_number;
+      if (input.customer.tax_office) customerPatch.tax_office = input.customer.tax_office;
       if (Object.keys(customerPatch).length > 0) {
         await this.supabase.db
           .from('customers')
@@ -650,6 +656,31 @@ export class OrderEngineService {
     }, orderId);
 
     this.logger.log(`Dekont received (${source}) for order ${o.order_number}`);
+    return true;
+  }
+
+  /**
+   * Müşteri sadece yazıyla ödeme yaptığını/dekont gönderdiğini beyan ettiğinde
+   * dekont_alindi yapmadan not düşer; görsel/onay gelene kadar ödeme beklemede kalır.
+   */
+  async recordDekontClaim(orderId: string): Promise<boolean> {
+    const { data: order } = await this.supabase.db
+      .from('orders')
+      .select('id, payment_method, payment_status')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (!order) return false;
+    const o = order as Record<string, unknown>;
+    if (this.normalizePayment(String(o.payment_method || '')) !== 'iban') return false;
+    if (!['awaiting_dekont', 'waiting'].includes(String(o.payment_status || ''))) return false;
+
+    await this.supabase.db
+      .from('orders')
+      .update({ payment_note: 'Müşteri ödeme yaptığını bildirdi; dekont görseli bekleniyor' })
+      .eq('id', orderId);
+
+    this.logger.log(`Dekont claim recorded (awaiting image) for order ${orderId}`);
     return true;
   }
 

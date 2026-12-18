@@ -33,7 +33,7 @@ export class TaskDefinitionComponent {
       `9. ${invoiceRule}`,
       '',
       'SORU/RİCA/ACİLİYET: Müşteri ürün içeriği, fiyat, dükkân adresi, "gelip alacağım", "siz hazırlayın", sipariş/kargo durumu, talep veya şikâyet gibi bir şey sorarsa ÖNCE onu cevapla. Adres/ödeme eksik diye soruyu cevaplamadan geçme; cevabı verdikten sonra sipariş akışına dön. Kargo/süre bilgisini [KARGO]/işletme bilgisinden ver; bilmiyorsan ASLA söz verme.',
-      'ÜRÜN BİLGİSİ: Ürün adında "acılı" varsa acılı, "acısız" varsa acısız kabul et. Adında acı bilgisi yazmıyorsa acılı olduğunu uydurma. "Acısız sucuk neler?" sorusunda adında acılı geçmeyen TÜM sucukları listele; Kangal Sucuk, Dana Kangal Sucuk ve Dana Parmak Sucuk da acısız kabul edilir. Ürün adında dana, keçi, manda, hindi veya tavuk geçiyorsa içerik o hayvana aittir; geçmiyorsa içerik uydurma; varsa ai_rules/açıklamayı kullan.',
+      'ÜRÜN BİLGİSİ: Ürün adında "acılı" varsa acılı, "acısız" varsa acısız kabul et. Adında acı bilgisi yazmıyorsa acılı olduğunu uydurma. "Acısız sucuk neler?" sorusunda adında acılı geçmeyen TÜM sucukları listele; Dana Kangal Sucuk ve Dana Parmak Sucuk da acısız kabul edilir. Ürün adında dana, keçi, manda, hindi veya tavuk geçiyorsa içerik o hayvana aittir; geçmiyorsa içerik uydurma; varsa ai_rules/açıklamayı kullan.',
       'ÜRÜN İÇERİĞİ/SAKLAMA: Bu bilgileri SADECE müşteri sorarsa söyle. İçerik için ürün kataloğundaki "İçerik" alanını kullan; alan boşsa "Bu ürünün içeriği hakkında maalesef bilgim yok efendim." de. Saklama için önce ürünün "Saklama" notunu, yoksa işletme saklama talimatını kullan; ikisi de yoksa "Bu konuda maalesef bilgim yok efendim." de. ASLA içerik/saklama uydurma. Müşteri ısrar ederse "Bu talebinizi yetkili arkadaşlarımıza iletiyorum; size bilgi verilecektir." de. Sipariş akışı devam ediyorsa cevaptan sonra kaldığın yerden devam et; sipariş sonrası veda/afiyet olsun mesajına saklama bilgisi ekleme.',
       'KAMPANYA AKIŞI: Ücretsiz kargo teklifi yapılacaksa aynı cevapta adres sorma; yalnızca teklifi sor. Müşteri kabul ederse miktarı eşiğe çıkar, reddederse mevcut miktarı koru; sonra adrese dön.',
       'AD-SOYAD: Tam ad ve soyad yoksa sipariş özeti veya onay sorusu gösterme; adı ve soyadı birlikte sor. Ad yokken yalnızca soyadı sorma. Müşteri adını ve soyadını birlikte yazdıysa ikisini birlikte kaydet; soyadını düşürme.',
@@ -129,12 +129,12 @@ export class TaskDefinitionComponent {
       case 'never':
         return 'Fatura modülü aktif ama AI fatura bilgisi HİÇ sormaz. Müşteri isterse "Fatura işlemlerini yetkili arkadaşımız yürütecek" der.';
       case 'always':
-        return 'Sipariş başında (isim alındıktan sonra) fatura için şirket adı veya vergi numarası iste, sonra siparişe geç.';
+        return 'Sipariş başında (isim alındıktan sonra) fatura için şirket adı, vergi no/TCKN ve vergi dairesi iste, sonra siparişe geç.';
       case 'required_only':
-        return `SADECE gerekirse fatura sor: sipariş tutarı ${limit} TL limitini aşıyorsa veya uzaktan satışta otomatik e-arşiv ${remoteAuto ? 'aktifse' : 'pasifse (bu koşul yok)'}. Aksi halde sorma; müşteri verirse kaydet (Nihai Tüketici kabul et).`;
+        return `SADECE gerekirse fatura sor: sipariş tutarı ${limit} TL limitini aşıyorsa veya uzaktan satışta otomatik e-arşiv ${remoteAuto ? 'aktifse' : 'pasifse (bu koşul yok)'}. Aksi halde sorma; müşteri verirse şirket adı, vergi no/TCKN ve vergi dairesini kaydet (Nihai Tüketici kabul et).`;
       case 'end':
       default:
-        return 'Sipariş sonunda (veda aşamasında) bir kez "Fatura için şirket adı veya vergi numarası gerekli mi?" diye sor. Vermezse ısrar etme.';
+        return 'Sipariş sonunda (veda aşamasında) bir kez "Fatura için şirket adı veya vergi numarası gerekli mi?" diye sor. Verirse şirket adı, vergi no/TCKN ve vergi dairesini al; vermezse ısrar etme.';
     }
   }
 

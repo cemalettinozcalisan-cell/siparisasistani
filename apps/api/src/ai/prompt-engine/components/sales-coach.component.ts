@@ -318,16 +318,16 @@ export class SalesCoachComponent {
       ],
       end: [
         'AI fatura davranisi: SIPARIS SONUNDA SOR.',
-        'Veda asamasinda bir kez sor: "Fatura icin sirket adi veya vergi numarasi gerekli mi?" Verirse kaydet, vermezse israr etme.',
+        'Veda asamasinda bir kez sor: "Fatura icin sirket adi veya vergi numarasi gerekli mi?" Verirse sirket adi, vergi no/TCKN ve vergi dairesini alip kaydet; vermezse israr etme.',
       ],
       required_only: [
         `AI fatura davranisi: SADECE GEREKIYORSA SOR (${limit} TL limit uzeri veya uzaktan satista ${remoteAuto ? 'aktif' : 'pasif'} kosulu).`,
         'Sadece su durumlarda fatura bilgisi topla: (a) siparis tutari fatura limitini asiyorsa, (b) uzaktan/kargo satisinda otomatik e-arsiv aktifse.',
-        'Bunlarin disinda fatura bilgisi SORMA. Musteri isterse al, istemezse "Nihai Tuketici" olarak isle.',
+        'Bunlarin disinda fatura bilgisi SORMA. Musteri isterse sirket adi, vergi no/TCKN ve vergi dairesini al, istemezse "Nihai Tuketici" olarak isle.',
       ],
       always: [
         'AI fatura davranisi: HER SIPARISTE SOR.',
-        'Siparisin basinda (isim alindiktan sonra) fatura icin sirket/vergi bilgisi iste, sonra siparise gec.',
+        'Siparisin basinda (isim alindiktan sonra) fatura icin sirket adi, vergi no/TCKN ve vergi dairesi iste, sonra siparise gec.',
       ],
     };
     return rules[behaviorKey] || rules['end'];

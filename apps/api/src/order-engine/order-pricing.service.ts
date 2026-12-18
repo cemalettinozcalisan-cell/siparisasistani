@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ProductLookupService } from '../common/product-lookup.service';
 import { SupabaseService } from '../common/supabase.client';
+import { normalizeProductUnit, parseSaleTypes } from '../common/product-name';
 
 export interface OrderPricingProduct {
   product_name: string;
@@ -53,9 +54,9 @@ export class OrderPricingService {
       totalQuantity += this.countableQuantity(p);
 
       items.push({
-        product_name: p.product_name,
+        product_name: String(product?.product_name || p.product_name),
         quantity: Number(p.quantity) || 0,
-        unit: String(p.unit || 'KG').toUpperCase(),
+        unit: normalizeProductUnit(p.unit),
         unit_price: line.unit_price,
         total: line.total,
         weight_kg: line.weight_kg,
@@ -85,6 +86,14 @@ export class OrderPricingService {
     product: Record<string, unknown> | null,
     p: OrderPricingProduct,
   ): { unit_price: number; total: number; weight_kg: number; pricing: 'exact' | 'estimated' | 'pending' } {
+    if (!product) {
+      return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
+    }
+    const unit = normalizeProductUnit(p.unit);
+    const saleTypes = parseSaleTypes(product?.sale_types);
+    if (saleTypes.length && !saleTypes.includes(unit)) {
+      return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
+    }
     const price = this.resolveUnitPrice(
       product as
         | {
@@ -95,7 +104,6 @@ export class OrderPricingService {
         | null,
       Number(p.quantity) || 0,
     );
-    const unit = String(p.unit || '').toUpperCase();
     const quantity = Number(p.quantity) || 0;
 
     if (unit === 'PAKET') {

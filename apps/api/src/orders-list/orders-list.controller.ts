@@ -32,7 +32,7 @@ export class OrdersListController {
     try {
       const includeItems = items !== 'false';
       const columns = [
-        'id, order_number, total_price, status, channel, source, created_at, notes, customer_note, cargo_company, cargo_status, tracking_number, payment_method, payment_status, customer_name, customer_phone, customer_address, customer_city, customer_district, customer:customer_id(name, phone, city, address)',
+        'id, order_number, total_price, status, channel, source, created_at, notes, customer_note, cargo_company, cargo_status, tracking_number, payment_method, payment_status, customer_name, customer_phone, customer_address, customer_city, customer_district, customer:customer_id(id, name, phone, city, address, company_name, identity_number, birth_date)',
         includeItems ? 'items:order_items(product_name, quantity, unit, unit_price)' : '',
       ].filter(Boolean).join(', ');
       let query = this.supabase.db
@@ -57,6 +57,31 @@ export class OrdersListController {
       }
       const rawOrders = (data || []) as unknown as Record<string, unknown>[];
 
+      // tax_office kolonu migration öncesi yoksa sipariş listesini bozmamak için
+      // opsiyonel ikincil sorgu ile okunur.
+      const taxOfficeByCustomer = new Map<string, string>();
+      const customerIds = Array.from(new Set(
+        rawOrders
+          .map((o) => String((o.customer as Record<string, unknown> | null)?.id || ''))
+          .filter(Boolean),
+      ));
+      if (customerIds.length) {
+        try {
+          const { data: offices, error: officeError } = await this.supabase.db
+            .from('customers')
+            .select('id, tax_office')
+            .eq('tenant_id', tenantId)
+            .in('id', customerIds);
+          if (!officeError) {
+            for (const row of (offices || []) as Record<string, unknown>[]) {
+              const id = String(row.id || '');
+              const office = String(row.tax_office || '').trim();
+              if (id && office) taxOfficeByCustomer.set(id, office);
+            }
+          }
+        } catch { /* kolon yoksa yoksay */ }
+      }
+
       const results = rawOrders.map((o: Record<string, unknown>) => ({
         id: o.id, order_number: o.order_number, total_price: o.total_price,
         status: o.status, channel: o.channel, source: o.source || 'PHONE',
@@ -73,6 +98,8 @@ export class OrdersListController {
         customer_birthday: (o.customer as Record<string, unknown>)?.birth_date || '',
         customer_identity: (o.customer as Record<string, unknown>)?.identity_number || '',
         customer_company: (o.customer as Record<string, unknown>)?.company_name || '',
+        customer_tax_office: taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || '')) || '',
+        tax_office: taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || '')) || '',
       }));
 
       if (source && source !== 'all') return results.filter((o) => o.source === source);
@@ -208,13 +235,22 @@ export class OrdersListController {
     ]);
     for (const [key, value] of Object.entries(body)) {
       if (key === 'items') continue;
-      // customers/orders tablolarında karşılığı olmayan panel alanları (ör. tax_office) 500 üretmesin.
-      if (key === 'tax_office') continue;
       if (engineHandled && (key === 'payment_method' || key === 'customer_note')) continue;
+      if (key === 'tax_office') {
+        if (value !== undefined) customerFields['tax_office'] = value === '' ? null : value;
+        continue;
+      }
       if (key.startsWith('customer_')) {
-        const dbKey = key === 'customer_name' ? 'name' : key === 'customer_phone' ? 'phone' : key === 'customer_city' ? 'city' : key === 'customer_address' ? 'address' : key === 'customer_company' ? 'company_name' : key === 'customer_identity' ? 'identity_number' : key === 'customer_birthday' ? 'birth_date' : key.replace('customer_', '');
-        if (value !== undefined && value !== '') customerFields[dbKey] = key === 'customer_phone' ? normalizeTrPhone(String(value)) : value;
-        if (key === 'customer_note') orderFields['customer_note'] = value;
+        const dbKey = key === 'customer_name' ? 'name' : key === 'customer_phone' ? 'phone' : key === 'customer_city' ? 'city' : key === 'customer_address' ? 'address' : key === 'customer_company' ? 'company_name' : key === 'customer_identity' ? 'identity_number' : key === 'customer_tax_office' ? 'tax_office' : key === 'customer_birthday' ? 'birth_date' : key.replace('customer_', '');
+        if (key === 'customer_note') {
+          orderFields['customer_note'] = value;
+          continue;
+        }
+        if (value !== undefined && value !== '') {
+          customerFields[dbKey] = key === 'customer_phone' ? normalizeTrPhone(String(value)) : value;
+        } else if (value === '' && dbKey === 'tax_office') {
+          customerFields[dbKey] = null;
+        }
       } else if (allowedOrderFields.has(key)) {
         orderFields[key] = value;
       }
@@ -234,13 +270,24 @@ export class OrdersListController {
           .single();
 
         if (orderData?.customer_id) {
-          await this.supabase.db
+          const { error: customerUpdateError } = await this.supabase.db
             .from('customers')
             .update(customerFields)
             .eq('id', orderData.customer_id)
             .eq('tenant_id', tenantId);
+          if (customerUpdateError) {
+            if (customerFields.tax_office !== undefined && /tax_office/i.test(customerUpdateError.message)) {
+              throw new BadRequestException(
+                'Vergi dairesi alanı için veritabanı migration uygulanmalı (database/091_customer_tax_office.sql).',
+              );
+            }
+            this.logger.error('Failed to update customer fields during order edit', customerUpdateError);
+          }
         }
-      } catch (e) { this.logger.error('Failed to update customer fields during order edit', e); }
+      } catch (e) {
+        if (e instanceof BadRequestException) throw e;
+        this.logger.error('Failed to update customer fields during order edit', e);
+      }
     }
 
     // Update order record (items/payment engine tarafından işlendiyse boş update yapma)

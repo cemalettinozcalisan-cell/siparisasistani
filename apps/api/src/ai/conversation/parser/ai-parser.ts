@@ -12,6 +12,10 @@ export interface ParsedResponse {
     birthday?: string;
     companyName?: string;
     identityNumber?: string;
+    company_name?: string;
+    identity_number?: string;
+    tax_office?: string;
+    taxOffice?: string;
     city?: string;
     district?: string;
   };
@@ -143,13 +147,20 @@ export class AiParserService {
   }
 
   toOrderInput(parsed: ParsedResponse, channel: 'phone' | 'whatsapp' | 'sms' | 'instagram'): AiOrderInput {
+    const c = parsed.customer;
+    const companyName = String(c?.company_name ?? c?.companyName ?? '').trim();
+    const identityNumber = String(c?.identity_number ?? c?.identityNumber ?? '').replace(/[^\d]/g, '');
+    const taxOffice = String(c?.tax_office ?? c?.taxOffice ?? '').trim();
     return {
       customer: {
-        name: parsed.customer?.name || '',
-        phone: parsed.customer?.phone || '',
+        name: c?.name || '',
+        phone: c?.phone || '',
         address: parsed.address,
-        city: (parsed as { city?: string }).city || (parsed.customer as { city?: string } | undefined)?.city,
-        district: (parsed as { district?: string }).district || (parsed.customer as { district?: string } | undefined)?.district,
+        city: (parsed as { city?: string }).city || (c as { city?: string } | undefined)?.city,
+        district: (parsed as { district?: string }).district || (c as { district?: string } | undefined)?.district,
+        company_name: companyName || undefined,
+        identity_number: identityNumber || undefined,
+        tax_office: taxOffice || undefined,
       },
       products: (parsed.products || []).map((p) => ({
         product_name: p.product_name || '',

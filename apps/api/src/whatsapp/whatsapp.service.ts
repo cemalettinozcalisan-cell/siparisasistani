@@ -301,8 +301,42 @@ export class WhatsappService {
       mediaUrl,
     });
 
-    // OCR yok: müşteriden metin teyidi iste (dekont işaretlemesi metinle yapılır).
-    const reply = 'Dekontunuzu aldım. Siparişinizi oluşturmak için lütfen "gönderdim" yazın.';
+    const { sessionId, history } = await this.loadSession(tenantId, phone);
+    history.push({ role: 'customer', content: caption || '[GÖRSEL]' });
+
+    // OCR yok: görsel, ödeme bekleyen IBAN siparişi varsa dekont kabul edilir;
+    // aksi halde genel görsel kabul cevabı döner.
+    const result = await this.brain.process({
+      tenantId,
+      channel: 'whatsapp',
+      channelSource: 'whatsapp',
+      phone,
+      sessionId,
+      messages: history.map((m) => ({
+        role: m.role === 'customer' || m.role === 'user' ? 'user' : 'assistant',
+        content: m.content,
+      })),
+      incomingAttachment: true,
+    });
+
+    const effectiveSessionId = result.sessionId || sessionId;
+    const reply = (result.reply || '').trim()
+      || 'Görselinizi aldım efendim. Şu an görsel içeriğini inceleyemiyorum; siparişinizle ilgili nasıl yardımcı olabilirim?';
+    const storedMessages = [...history, { role: 'assistant', content: reply }];
+    if (effectiveSessionId) {
+      await this.supabase.db
+        .from('conversation_sessions')
+        .update({
+          messages: storedMessages,
+          updated_at: new Date().toISOString(),
+          status: result.orderCreated || result.sessionClosed ? 'completed' : 'active',
+          ...(result.sessionClosed
+            ? { end_reason: 'goodbye', ended_at: new Date().toISOString() }
+            : {}),
+        })
+        .eq('id', effectiveSessionId);
+    }
+
     const outgoingId = await this.conversations.addMessage({
       tenantId,
       conversationId: convId,

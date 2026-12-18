@@ -9,7 +9,8 @@ import { OrderValidatorService } from '../ai/conversation/validator/validator';
 import { OutboundService } from '../messages/outbound.service';
 import { ComplaintProcessorService } from '../complaint-processor/complaint-processor.service';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
-import { AliasEngineService } from '../alias-engine/alias-engine.service';
+import { ProductLookupService } from '../common/product-lookup.service';
+import { parseSaleTypes } from '../common/product-name';
 import { resolveTrCity, resolveTrDistrict } from '../geo/tr-geo';
 import { normalizeTrPhone } from '../common/phone';
 import { formatAddressWithLocation, missingAddressParts as findMissingAddressParts } from '../common/address';
@@ -33,7 +34,7 @@ interface Draft {
   customer: { name?: string; phone?: string; address?: string; city?: string; district?: string };
   products: { product_name: string; quantity: number; unit: string }[];
   payment?: PaymentMethod;
-  invoice?: { company_name?: string; tax_number?: string };
+  invoice?: { company_name?: string; tax_number?: string; tax_office?: string };
   notes?: string;
   birthday?: string;
   confirmed?: boolean;
@@ -128,7 +129,7 @@ export class OrderAiToolsService {
     private readonly outbound: OutboundService,
     private readonly complaintProcessor: ComplaintProcessorService,
     private readonly eventBus: EventBusService,
-    private readonly aliasEngine: AliasEngineService,
+    private readonly productLookup: ProductLookupService,
   ) {}
 
   private key(tenantId: string, sessionId: string) { return `${tenantId}:${sessionId}`; }
@@ -227,41 +228,30 @@ export class OrderAiToolsService {
           if (rawKey === 'sucuk' || (rawKey.includes('sucuk') && !hasType)) {
             return { ok: false, error: 'Sucuk çeşidi belirtilmedi. Müşteriye hangi çeşit olduğunu sor (ör. kangal, dana parmak, acılı parmak). Müşteri sap istemedikçe sap seçeneklerini önerme.' };
           }
-          // Ürün alias'ları: acısız/normal/kangal sucuk -> kanonik ürün (örn. Kangal Sucuk).
-          try {
-            const resolved = await this.aliasEngine.resolve(tenantId, product_name);
-            if (resolved.matched && resolved.confidence >= 85) product_name = resolved.productName;
-          } catch { /* yoksay */ }
+          // Katmanlı ürün çözümleme: tam ad / alias / benzersiz yazım toleransı.
+          // Eşleşmeyen veya belirsiz ürünle 0 TL'lik sipariş oluşmasını engelle.
+          const resolvedProduct = await this.productLookup.findByName(tenantId, product_name);
+          if (!resolvedProduct) {
+            return {
+              ok: false,
+              error: `"${product_name}" katalogda net olarak bulunamadı. Katalogdaki ürün adını kullanın; birden fazla seçenek varsa müşteriye hangi ürün/gramaj olduğunu sorun.`,
+            };
+          }
+          product_name = String(resolvedProduct.product_name || product_name);
           // Panelde tanımlı satış tiplerini kontrol et: yanlış birimle fiyat hesaplanmasını engelle.
-          try {
-            const { data: productRows } = await this.supabase.db
-              .from('products')
-              .select('product_name, sale_types')
-              .eq('tenant_id', tenantId)
-              .eq('active', true)
-              .is('deleted_at', null)
-              .eq('product_name', product_name)
-              .limit(1);
-            const productRow = (productRows || [])[0] as { product_name?: string; sale_types?: unknown } | undefined;
-            if (productRow) {
-              const rawSaleTypes = productRow.sale_types;
-              const saleTypes: string[] = typeof rawSaleTypes === 'string'
-                ? (() => { try { const p = JSON.parse(rawSaleTypes); return Array.isArray(p) ? p.map((v) => String(v).toUpperCase()) : []; } catch { return []; } })()
-                : Array.isArray(rawSaleTypes) ? rawSaleTypes.map((v) => String(v).toUpperCase()) : [];
-              if (saleTypes.length && !saleTypes.includes(unit)) {
-                if (unit === 'SAP') {
-                  return {
-                    ok: false,
-                    error: `"${product_name}" için SAP satış tipi tanımlı değil. Paneldeki sap sucuk seçeneklerini kullan veya müşteriye KG/PAKET gibi tanımlı birim öner.`,
-                  };
-                }
-                return {
-                  ok: false,
-                  error: `"${product_name}" için ${unit} satış tipi tanımlı değil. Kullanılabilir birim(ler): ${saleTypes.join(', ')}. Müşteriden bu birimlerden birini isteyin.`,
-                };
-              }
+          const saleTypes = parseSaleTypes(resolvedProduct.sale_types);
+          if (saleTypes.length && !saleTypes.includes(unit)) {
+            if (unit === 'SAP') {
+              return {
+                ok: false,
+                error: `"${product_name}" için SAP satış tipi tanımlı değil. Paneldeki sap sucuk seçeneklerini kullan veya müşteriye KG/PAKET gibi tanımlı birim öner.`,
+              };
             }
-          } catch { /* doğrulama başarısızsa mevcut akış devam etsin */ }
+            return {
+              ok: false,
+              error: `"${product_name}" için ${unit} satış tipi tanımlı değil. Kullanılabilir birim(ler): ${saleTypes.join(', ')}. Müşteriden bu birimlerden birini isteyin.`,
+            };
+          }
           // UPSERT (idempotent): anahtar = normalize ürün adı + birim. Eşleşirse miktarı güncelle,
           // eşleşmezse yeni satır ekle. Böylece toparlanma/retry çift satır oluşturmaz, düzeltmeler doğal çalışır.
           const itemKey = normName(product_name) + '|' + unit;
@@ -350,9 +340,11 @@ export class OrderAiToolsService {
         case 'set_invoice': {
           const company_name = String(args.company_name || args.company || args.firma || '').trim();
           const tax_number = String(args.tax_number || args.vkn || args.tckn || args.tax || '').replace(/[^\d]/g, '');
+          const tax_office = String(args.tax_office || args.vergi_dairesi || args.taxOffice || '').trim();
           d.invoice = d.invoice || {};
           if (company_name) d.invoice.company_name = company_name;
           if (tax_number) d.invoice.tax_number = tax_number;
+          if (tax_office) d.invoice.tax_office = tax_office;
           return { ok: true, result: { invoice: d.invoice } };
         }
         case 'confirm_order': {
@@ -367,6 +359,7 @@ export class OrderAiToolsService {
               district: d.customer.district || undefined,
               company_name: d.invoice?.company_name || undefined,
               identity_number: d.invoice?.tax_number || undefined,
+              tax_office: d.invoice?.tax_office || undefined,
             },
             products: d.products,
             payment: d.payment as PaymentMethod,
@@ -423,7 +416,7 @@ export class OrderAiToolsService {
           if (['shipped', 'completed', 'delivered', 'cancelled'].includes(String(found.status || '').toLowerCase())) {
             return { ok: false, error: `#${found.orderNumber} kargoda/teslim/iptal; guncellenemez.` };
           }
-          const { data: currentOrder } = await this.supabase.db.from('orders').select('*, customer:customer_id(name, phone)')
+          const { data: currentOrder } = await this.supabase.db.from('orders').select('*, customer:customer_id(name, phone, company_name)')
             .eq('tenant_id', tenantId).eq('id', found.orderId).maybeSingle();
           if (!currentOrder) return { ok: false, error: 'Siparis kaydi bulunamadi.' };
           const co = currentOrder as any;
@@ -444,8 +437,9 @@ export class OrderAiToolsService {
               address: d.customer.address || co.customer_address || undefined,
               city: d.customer.city || co.customer_city || undefined,
               district: d.customer.district || co.customer_district || undefined,
-              company_name: d.invoice?.company_name || co.company_name || undefined,
+              company_name: d.invoice?.company_name || co.company_name || cc.company_name || undefined,
               identity_number: d.invoice?.tax_number || co.tax_number || undefined,
+              tax_office: d.invoice?.tax_office || cc.tax_office || undefined,
             },
             products: d.products.length ? d.products : currentItems,
             payment,
@@ -698,6 +692,7 @@ export class OrderAiToolsService {
           order_number: order.order_number,
           company_name: d.invoice?.company_name || '',
           tax_number: d.invoice?.tax_number || '',
+          tax_office: d.invoice?.tax_office || '',
           summary,
           external_session_id: sessionId,
         },

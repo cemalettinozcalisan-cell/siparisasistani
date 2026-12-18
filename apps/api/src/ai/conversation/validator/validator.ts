@@ -20,6 +20,7 @@ const OrderSchema = z.object({
     city: z.string().nullish(),
     district: z.string().nullish(),
     company_name: z.string().nullish(),
+    tax_office: z.string().nullish(),
     identity_number: z.string().nullish()
       .refine(v => !v || /^\d{10,11}$/.test(v), 'TCKN 11 haneli, VKN 10 haneli olmalıdır'),
   }).refine(

@@ -13,6 +13,7 @@ export interface AiOrderInput {
     district?: string;
     company_name?: string;
     identity_number?: string;
+    tax_office?: string;
   };
   products: AiOrderProduct[];
   payment: PaymentMethod;

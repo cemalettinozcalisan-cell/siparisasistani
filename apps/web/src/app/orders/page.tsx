@@ -93,6 +93,7 @@ const EDIT_FIELDS: { key: string; label: string }[] = [
   { key: 'customer_address', label: 'Adres' },
   { key: 'customer_company', label: 'Firma' },
   { key: 'customer_identity', label: 'TCKN / VKN' },
+  { key: 'customer_tax_office', label: 'Vergi Dairesi' },
   { key: 'customer_note', label: 'Sipariş Notu' },
 ];
 
@@ -102,7 +103,7 @@ interface Order {
   id: string; order_number: string; total_price: number; status: string; channel: string; source: string;
   notes: string; customer_note: string; created_at: string; customer_name: string; customer_phone: string;
   customer_city: string; customer_district?: string; customer_address: string; customer_birthday: string; customer_identity: string;
-  customer_company: string; tax_office?: string; payment?: string; items?: OrderItem[];
+  customer_company: string; customer_tax_office?: string; tax_office?: string; payment?: string; items?: OrderItem[];
   cargo_company?: string; cargo_status?: string;
   tracking_number?: string;
   payment_method?: string; payment_status?: string;
@@ -353,7 +354,9 @@ function OrdersPageContent() {
       customer_name: selected?.customer_name || '', customer_phone: selected?.customer_phone || '',
       customer_city: selected?.customer_city || '', customer_address: selected?.customer_address || '',
       customer_company: selected?.customer_company || '',
-      customer_identity: selected?.customer_identity || '', customer_note: selected?.customer_note || '',
+      customer_identity: selected?.customer_identity || '',
+      customer_tax_office: selected?.customer_tax_office || selected?.tax_office || '',
+      customer_note: selected?.customer_note || '',
       payment_method: selected?.payment_method === 'cod' ? 'cash_on_delivery' : (selected?.payment_method || 'cash_on_delivery'),
     });
     setEditItems(items.length > 0 ? [...items] : [{ product_name: '', quantity: 1, unit: 'KG', unit_price: 0 }]);
@@ -538,7 +541,7 @@ function OrdersPageContent() {
                   <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-900 rounded-lg p-3">
                     {selected.customer_company && <div><span className="text-gray-400">Firma:</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_company}</span></div>}
                     {selected.customer_identity && <div><span className="text-gray-400">{selected.customer_company ? 'VKN:' : 'TCKN:'}</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_identity}</span></div>}
-                    {selected.tax_office && <div><span className="text-gray-400">Vergi D.:</span> <span className="text-gray-700 dark:text-slate-300">{selected.tax_office}</span></div>}
+                    {(selected.customer_tax_office || selected.tax_office) && <div><span className="text-gray-400">Vergi D.:</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_tax_office || selected.tax_office}</span></div>}
                   </div>
                   {(selected.customer_note || selected.notes) && (
                     <div className="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300"><Pencil size={12} className="inline mr-1" />{selected.customer_note || selected.notes}</div>
