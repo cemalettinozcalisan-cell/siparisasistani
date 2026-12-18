@@ -29,6 +29,8 @@ export interface BrainInput {
   messages: { role: string; content: string }[];
   sessionId?: string;
   language?: string;
+  /** Instagram polling/webhook: mesajda görsel/ek var (metin olmasa bile). */
+  incomingAttachment?: boolean;
 }
 
 export interface BrainOutput {
@@ -102,6 +104,7 @@ const NAME_STOP_WORDS = new Set([
   'gonder', 'gönder', 'gonderin', 'gönderin', 'lutfen', 'lütfen', 'kg', 'kilo', 'kilogram',
   'gram', 'gr', 'adet', 'tane', 'paket', 'sap', 'sucuk', 'pastirma', 'pastırma', 'kavurma',
   'kangal', 'dana', 'acili', 'acılı', 'acisiz', 'acısız', 'pilic', 'piliç', 'peynir', 'kaymak',
+  'normal', 'cocuk', 'cocuklar', 'kasap', 'parmak', 'tatli', 'tatlı', 'acı', 'aci',
   'fiyat', 'tutar', 'toplam', 'kac', 'kaç', 'para', 'ne', 'kadar', 'nedir', 'nasil', 'nasıl',
   'nerede', 'hangi', 'merhaba', 'selam', 'tesekkur', 'teşekkür', 'tesekkurler', 'teşekkürler',
   'tamam', 'tamamdir', 'tamamdır', 'evet', 'hayir', 'hayır', 'yok', 'var', 'mi', 'mu', 'musun',
@@ -433,6 +436,21 @@ export class AiBrainService {
     const dekontReply = await this.maybeHandleDekont(input, lastMessage, sessionId);
     if (dekontReply) return dekontReply;
 
+    // Görsel/ek geldi ama bekleyen dekont değilse sessiz kalma; kibar bir karşılama dön.
+    if (input.incomingAttachment && !isDekontSent(lastMessage)) {
+      return {
+        reply: 'Görselinizi aldım efendim. Şu an görsel içeriğini inceleyemiyorum; siparişinizle ilgili nasıl yardımcı olabilirim?',
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'PRODUCT_INFO',
+      };
+    }
+
     const cancelReply = await this.maybeHandleCancellation(
       input,
       lastMessage,
@@ -677,10 +695,9 @@ export class AiBrainService {
       ? null
       : this.repairCustomerName(rawCustomer.name, sessionState.customerName, lastMessage);
     const effectiveName = String(
-      nameRepair?.name
-      || rawCustomer.name
-      || sessionState.customerName
-      || '',
+      nameRepair
+        ? (nameRepair.name || '')
+        : (rawCustomer.name || sessionState.customerName || ''),
     ).trim();
     if (nameRepair?.repaired && effectiveName) {
       this.logger.log(
@@ -770,11 +787,12 @@ export class AiBrainService {
       : [];
 
     const nameChanged = !!effectiveName && effectiveName !== String(sessionState.customerName || '').trim();
-    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || (input.channel === 'instagram' && effectivePhone)) {
+    const invalidNameCleared = !effectiveName && !!String(sessionState.customerName || '').trim();
+    if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || invalidNameCleared || (input.channel === 'instagram' && effectivePhone)) {
       await this.patchSessionState(sessionId, {
         ...(businessConfirmed ? { businessConfirmed: true } : {}),
         ...(companyName ? { companyName } : {}),
-        ...(effectiveName ? { customerName: effectiveName } : {}),
+        ...(effectiveName ? { customerName: effectiveName } : invalidNameCleared ? { customerName: '' } : {}),
         ...(input.channel === 'instagram' && effectivePhone ? { phone: effectivePhone } : {}),
         ...(knownUnknownParts.length ? { addressUnknownParts: knownUnknownParts } : {}),
         ...(address ? { address } : {}),
@@ -1218,6 +1236,7 @@ export class AiBrainService {
         const unit = String(p.unit || 'KG').toLowerCase();
         summaryLines.push(`- ${Number(p.quantity) || 0} ${unit} ${String(p.product_name || '').trim()}`.trim());
       }
+      if (effectiveName) summaryLines.push(`- Al\u0131c\u0131: ${effectiveName}`);
       const fullAddress = formatAddressWithLocation(address, district, city);
       if (fullAddress) summaryLines.push(`- Teslimat: ${fullAddress}`);
       const paymentLabel = normalizedPayment === 'iban'
@@ -1937,12 +1956,17 @@ export class AiBrainService {
       }
     }
 
-    const fallback = baseTokens.length
-      ? titleCaseTr(baseTokens.join(' '))
-      : titleCaseTr(rawClean || sessionClean);
+    if (!baseTokens.length) {
+      return {
+        name: '',
+        repaired: !!rawClean || !!sessionClean,
+        reason: 'invalid-name-cleared',
+      };
+    }
+    const fallback = titleCaseTr(baseTokens.join(' '));
     return {
       name: fallback,
-      repaired: !!fallback && fallback !== titleCaseTr(rawClean) && fallback !== titleCaseTr(sessionClean),
+      repaired: fallback !== titleCaseTr(rawClean) && fallback !== titleCaseTr(sessionClean),
       reason: fallback !== titleCaseTr(rawClean) ? 'normalized' : undefined,
     };
   }

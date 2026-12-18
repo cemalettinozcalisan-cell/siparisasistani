@@ -107,7 +107,11 @@ export class InstagramService {
           ? ((message as Record<string, unknown>).attachments as Record<string, unknown>[])
           : [];
         const firstAttachment = attachments[0] || {};
-        const attachmentType = String((firstAttachment.payload as Record<string, unknown> | undefined)?.type || '');
+        const attachmentType = String(
+          firstAttachment.type ||
+          (firstAttachment.payload as Record<string, unknown> | undefined)?.type ||
+          '',
+        );
         const attachmentUrl = String((firstAttachment.payload as Record<string, unknown> | undefined)?.url || '');
         const quickReply = (message as Record<string, unknown> | undefined)?.quick_reply as Record<string, unknown> | undefined;
         const text = String(
@@ -226,6 +230,7 @@ export class InstagramService {
             phone: '',
             channelUserId: igUserId,
             sessionId,
+            incomingAttachment: attachments.length > 0,
             messages: history.map((m) => ({
               role: m.role === 'customer' || m.role === 'user' ? 'user' : 'assistant',
               content: m.content,

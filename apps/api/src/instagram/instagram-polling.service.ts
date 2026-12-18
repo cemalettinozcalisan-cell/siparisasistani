@@ -74,7 +74,7 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
         if (!conversationId) continue;
         if (updatedTime && this.conversationUpdatedAt.get(conversationId) === updatedTime) continue;
         const messages = await this.getJson(
-          `https://graph.facebook.com/v23.0/${encodeURIComponent(conversationId)}/messages?fields=id,message,from,created_time&limit=25`,
+          `https://graph.facebook.com/v23.0/${encodeURIComponent(conversationId)}/messages?fields=id,message,from,created_time,attachments&limit=25`,
           headers,
         );
         if (!messages) continue;
@@ -83,11 +83,18 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
           if (!message || typeof message !== 'object') continue;
           const messageId = String(message.id || '');
           const text = String(message.message || '').trim();
+          const rawAttachments = message.attachments as unknown;
+          const attachmentList = Array.isArray(rawAttachments)
+            ? rawAttachments
+            : Array.isArray((rawAttachments as { data?: unknown } | undefined)?.data)
+              ? ((rawAttachments as { data: unknown[] }).data)
+              : [];
+          const attachments = attachmentList.filter((a): a is Record<string, unknown> => !!a && typeof a === 'object');
           const from = (message.from as Record<string, unknown> | undefined) || {};
           const senderId = String(from.id || '').trim();
           const createdAt = String(message.created_time || '');
           const timestamp = Math.floor(Date.parse(createdAt) / 1000);
-          if (!messageId || !text || !senderId || senderId === igId || !Number.isFinite(timestamp)) continue;
+          if (!messageId || (!text && attachments.length === 0) || !senderId || senderId === igId || !Number.isFinite(timestamp)) continue;
           if (timestamp <= this.watermark || this.seen.has(messageId)) continue;
 
           this.seen.add(messageId);
@@ -103,7 +110,11 @@ export class InstagramPollingService implements OnModuleInit, OnModuleDestroy {
                     sender: { id: senderId, name: String(from.username || senderId) },
                     recipient: { id: igId },
                     timestamp,
-                    message: { mid: messageId, text },
+                    message: {
+                      mid: messageId,
+                      text,
+                      ...(attachments.length ? { attachments } : {}),
+                    },
                   },
                 ],
               },

@@ -92,7 +92,6 @@ const EDIT_FIELDS: { key: string; label: string }[] = [
   { key: 'customer_city', label: 'Şehir' },
   { key: 'customer_address', label: 'Adres' },
   { key: 'customer_company', label: 'Firma' },
-  { key: 'tax_office', label: 'Vergi Dairesi' },
   { key: 'customer_identity', label: 'TCKN / VKN' },
   { key: 'customer_note', label: 'Sipariş Notu' },
 ];
@@ -353,7 +352,7 @@ function OrdersPageContent() {
     setEditForm({
       customer_name: selected?.customer_name || '', customer_phone: selected?.customer_phone || '',
       customer_city: selected?.customer_city || '', customer_address: selected?.customer_address || '',
-      customer_company: selected?.customer_company || '', tax_office: selected?.tax_office || '',
+      customer_company: selected?.customer_company || '',
       customer_identity: selected?.customer_identity || '', customer_note: selected?.customer_note || '',
       payment_method: selected?.payment_method === 'cod' ? 'cash_on_delivery' : (selected?.payment_method || 'cash_on_delivery'),
     });

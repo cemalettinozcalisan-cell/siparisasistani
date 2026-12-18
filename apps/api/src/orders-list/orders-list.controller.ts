@@ -202,14 +202,20 @@ export class OrdersListController {
       }
     }
 
+    const allowedOrderFields = new Set([
+      'status', 'payment_status', 'cargo_company', 'cargo_status', 'tracking_number',
+      'customer_note', 'notes', 'payment_method',
+    ]);
     for (const [key, value] of Object.entries(body)) {
       if (key === 'items') continue;
+      // customers/orders tablolarında karşılığı olmayan panel alanları (ör. tax_office) 500 üretmesin.
+      if (key === 'tax_office') continue;
       if (engineHandled && (key === 'payment_method' || key === 'customer_note')) continue;
       if (key.startsWith('customer_')) {
         const dbKey = key === 'customer_name' ? 'name' : key === 'customer_phone' ? 'phone' : key === 'customer_city' ? 'city' : key === 'customer_address' ? 'address' : key === 'customer_company' ? 'company_name' : key === 'customer_identity' ? 'identity_number' : key === 'customer_birthday' ? 'birth_date' : key.replace('customer_', '');
         if (value !== undefined && value !== '') customerFields[dbKey] = key === 'customer_phone' ? normalizeTrPhone(String(value)) : value;
         if (key === 'customer_note') orderFields['customer_note'] = value;
-      } else {
+      } else if (allowedOrderFields.has(key)) {
         orderFields[key] = value;
       }
     }
