@@ -16,6 +16,7 @@ import {
   defineAgent,
   llm,
   stt,
+  tts,
   voice,
 } from '@livekit/agents';
 import * as openai from '@livekit/agents-plugin-openai';
@@ -704,17 +705,37 @@ function buildLlm(): google.LLM | openai.LLM {
   return new openai.LLM({ apiKey: DEEPSEEK_API_KEY, baseURL: 'https://api.deepseek.com', model: LLM_MODEL, temperature: 0.7 });
 }
 
-function buildTts(): elevenlabs.TTS | openai.TTS | google.beta.TTS | cartesia.TTS | fishaudio.TTS {
+function buildTts(): tts.TTS {
   if (TTS_PROVIDER === 'fishaudio') {
-    return new fishaudio.TTS({
+    const fishModel = process.env.FISH_MODEL || 's2.1-pro';
+    const makeFish = (model: string) => new fishaudio.TTS({
       apiKey: FISH_API_KEY,
-      model: process.env.FISH_MODEL || 's2.1-pro',
+      model,
       voiceId: FISH_VOICE_ID || undefined,
-      // Ses enerjisi düşük sesleri yükselt (dB). FISH_VOLUME ile canlıda ayarlanabilir.
+      // Ses enerjisi dǬ�YǬk sesleri yǬkselt (dB). FISH_VOLUME ile canl��da ayarlanabilir.
       volume: Number(process.env.FISH_VOLUME ?? 16),
-      // Konuşma hızı (prosody). 1.0 = normal; 1.1 = biraz hızlı. FISH_SPEED ile ayarlanır.
+      // Konu�Yma h��z�� (prosody). 1.0 = normal; 1.1 = biraz h��zl��. FISH_SPEED ile ayarlan��r.
       speed: Number(process.env.FISH_SPEED ?? 1),
       normalizeLoudness: true,
+    });
+    const primary = makeFish(fishModel);
+    const fallbacks: tts.TTS[] = [];
+    // Fish ücretli model kredisi biterse aynı sesle ücretsiz modele, o da olmazsa OpenAI'ye düş.
+    if (FISH_API_KEY && fishModel !== 's2.1-pro-free') {
+      fallbacks.push(makeFish('s2.1-pro-free'));
+    }
+    if (OPENAI_API_KEY) {
+      fallbacks.push(new openai.TTS({
+        apiKey: OPENAI_API_KEY,
+        model: 'gpt-4o-mini-tts',
+        voice: 'alloy',
+      }));
+    }
+    if (!fallbacks.length) return primary;
+    return new tts.FallbackAdapter({
+      ttsInstances: [primary, ...fallbacks],
+      maxRetryPerTTS: 0,
+      recoveryDelayMs: Math.max(5000, Number(process.env.TTS_FALLBACK_RECOVERY_MS || 30000) || 30000),
     });
   }
   if (TTS_PROVIDER === 'cartesia') {

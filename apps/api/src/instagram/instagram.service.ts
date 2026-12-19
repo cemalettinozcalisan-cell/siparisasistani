@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { SupabaseService } from '../common/supabase.client';
 import { AiBrainService } from '../ai/brain/ai-brain.service';
@@ -9,7 +9,7 @@ import { OutboundSendResult } from '../messages/outbound-channel.interface';
 import { generateSessionLabel, instagramSessionWindowStart, isResetCommand } from '../common/chat-session';
 
 @Injectable()
-export class InstagramService {
+export class InstagramService implements OnApplicationShutdown {
   private readonly logger = new Logger(InstagramService.name);
   private readonly processingQueues = new Map<string, Promise<unknown>>();
   private readonly batchDebounceMs = Math.max(400, Number(process.env.INSTAGRAM_BATCH_MS || 1500) || 1500);
@@ -22,6 +22,7 @@ export class InstagramService {
       messageId: string;
       text: string;
       isTextOnly: boolean;
+      hasAttachment: boolean;
     }>;
     firstAt: number;
     timer: ReturnType<typeof setTimeout> | null;
@@ -34,6 +35,15 @@ export class InstagramService {
     private readonly channelHealth: ChannelHealthService,
     private readonly outbound: OutboundService,
   ) {}
+
+  async onApplicationShutdown(): Promise<void> {
+    // Normal kapanışta bekleyen debounce mesajlarını kaybetmeden işle.
+    const keys = Array.from(this.incomingBatches.keys());
+    if (!keys.length) return;
+    this.logger.log(`Instagram kapanış: ${keys.length} bekleyen batch işleniyor`);
+    await Promise.allSettled(keys.map((key) => this.flushWebhookBatch(key)));
+    await Promise.allSettled(Array.from(this.processingQueues.values()));
+  }
 
   private async getTenantConfig(tenantId: string): Promise<{
     token: string;
@@ -102,6 +112,7 @@ export class InstagramService {
     messageId: string;
     text: string;
     isTextOnly: boolean;
+    hasAttachment: boolean;
   }> {
     const out: Array<{
       entryId: string;
@@ -110,6 +121,7 @@ export class InstagramService {
       messageId: string;
       text: string;
       isTextOnly: boolean;
+      hasAttachment: boolean;
     }> = [];
     const entries = (body.entry as Record<string, unknown>[]) || [];
     for (const entry of entries) {
@@ -149,6 +161,7 @@ export class InstagramService {
           messageId,
           text,
           isTextOnly: attachments.length === 0 && !!message && !postback && !!text,
+          hasAttachment: attachments.length > 0,
         });
       }
     }
@@ -164,6 +177,7 @@ export class InstagramService {
       messageId: string;
       text: string;
       isTextOnly: boolean;
+      hasAttachment: boolean;
     },
   ) {
     const key = `${tenantId}:${item.entryId}:${item.senderId}`;
@@ -183,6 +197,7 @@ export class InstagramService {
       messageId: item.messageId,
       text: item.text,
       isTextOnly: item.isTextOnly,
+      hasAttachment: item.hasAttachment,
     });
 
     if (batch.timer) clearTimeout(batch.timer);
@@ -203,33 +218,79 @@ export class InstagramService {
     const run = previous.catch(() => undefined).then(async () => {
       try {
         const events = batch.events;
-        const allText = events.length > 0 && events.every((e) => e.isTextOnly);
-        let messaging: Record<string, unknown>[];
-        if (allText && events.length > 1) {
-          const first = events[0].event;
-          const last = events[events.length - 1].event;
-          const firstMessage = (first.message as Record<string, unknown>) || {};
-          messaging = [{
-            ...first,
-            timestamp: last.timestamp || first.timestamp,
-            message: {
-              ...firstMessage,
-              text: events.map((e) => e.text).filter(Boolean).join('\n'),
-              mid: `batch-${events.map((e) => e.messageId).join('|')}`,
-            },
-          }];
-        } else {
-          messaging = events.map((e) => {
-            const cloned: Record<string, unknown> = { ...e.event };
-            const syntheticMid = `batch-${e.messageId}`;
-            if (cloned.message && typeof cloned.message === 'object') {
-              cloned.message = { ...(cloned.message as Record<string, unknown>), mid: syntheticMid };
-            } else if (cloned.postback && typeof cloned.postback === 'object') {
-              cloned.postback = { ...(cloned.postback as Record<string, unknown>), mid: syntheticMid };
+        const groups: Array<typeof events> = [];
+        let pendingTexts: typeof events = [];
+        const pushPendingTexts = () => {
+          if (pendingTexts.length) {
+            groups.push(pendingTexts);
+            pendingTexts = [];
+          }
+        };
+        for (let i = 0; i < events.length; i++) {
+          const ev = events[i];
+          if (ev.isTextOnly) {
+            pendingTexts.push(ev);
+            continue;
+          }
+          if (ev.hasAttachment) {
+            const group = [...pendingTexts];
+            pendingTexts = [];
+            group.push(ev);
+            let j = i + 1;
+            while (j < events.length && events[j].isTextOnly) {
+              group.push(events[j]);
+              j++;
             }
-            return cloned;
-          });
+            groups.push(group);
+            i = j - 1;
+          } else {
+            pushPendingTexts();
+            groups.push([ev]);
+          }
         }
+        pushPendingTexts();
+
+        const messaging: Record<string, unknown>[] = groups.map((group) => {
+          const media = group.find((e) => e.hasAttachment);
+          if (media) {
+            const cloned: Record<string, unknown> = { ...media.event };
+            const mediaMessage = (cloned.message as Record<string, unknown>) || {};
+            const combinedTexts = [
+              ...group.filter((e) => e.isTextOnly).map((e) => e.text),
+              String(mediaMessage.text || '').trim(),
+            ].filter(Boolean);
+            cloned.message = {
+              ...mediaMessage,
+              ...(combinedTexts.length ? { text: combinedTexts.join('\n') } : {}),
+              mid: `batch-${group.map((e) => e.messageId).join('|')}`,
+            };
+            return cloned;
+          }
+          if (group.length > 1 && group.every((e) => e.isTextOnly)) {
+            const first = group[0].event;
+            const last = group[group.length - 1].event;
+            const firstMessage = (first.message as Record<string, unknown>) || {};
+            return {
+              ...first,
+              timestamp: last.timestamp || first.timestamp,
+              message: {
+                ...firstMessage,
+                text: group.map((e) => e.text).filter(Boolean).join('\n'),
+                mid: `batch-${group.map((e) => e.messageId).join('|')}`,
+              },
+            };
+          }
+          const single = group[0];
+          const cloned: Record<string, unknown> = { ...single.event };
+          const syntheticMid = `batch-${single.messageId}`;
+          if (cloned.message && typeof cloned.message === 'object') {
+            cloned.message = { ...(cloned.message as Record<string, unknown>), mid: syntheticMid };
+          } else if (cloned.postback && typeof cloned.postback === 'object') {
+            cloned.postback = { ...(cloned.postback as Record<string, unknown>), mid: syntheticMid };
+          }
+          return cloned;
+        });
+
         await this.handleWebhookInternal(batch.tenantId, {
           entry: [{ id: batch.entryId, messaging }],
         });
@@ -373,7 +434,9 @@ export class InstagramService {
                 .eq('id', sessionOrderId)
                 .maybeSingle();
               if (String((orderRow as Record<string, unknown> | null)?.payment_status || '') === 'awaiting_dekont') {
-                effectiveText = 'dekont gönderdim';
+                const explicitNonPayment = /(ürün|urun|foto|resim|katalog|fiyat|gramaj|ambalaj|beden)/i.test(text) &&
+                  !/(dekont|ödeme|odeme|havale|eft|iban)/i.test(text);
+                if (!explicitNonPayment) effectiveText = 'dekont gönderdim';
               }
             } catch { /* yoksay */ }
           }
@@ -446,7 +509,7 @@ export class InstagramService {
               .update({
                 messages: storedMessages,
                 updated_at: new Date().toISOString(),
-                status: result.orderCreated || result.sessionClosed ? 'completed' : 'active',
+                status: result.orderCreated || result.sessionClosed || !!sessionOrderId ? 'completed' : 'active',
                 ...(result.sessionClosed
                   ? { end_reason: 'goodbye', ended_at: new Date().toISOString() }
                   : {}),

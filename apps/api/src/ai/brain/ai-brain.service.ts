@@ -329,7 +329,10 @@ export class AiBrainService {
     // siparişi idempotency için kullan. Aksi halde aynı sipariş ikinci kez açılabilir.
     const sessionHasOrder = !!(sessionOrderId || sessionState.orderTargetId);
     const orderContextId = existingOrderId || sessionOrderId || sessionState.orderTargetId || undefined;
-    const updateRequest = !!recentOrder && /(ekle|ilave|güncelle|guncelle|mevcut\s+sipariş|mevcut\s+siparis|siparişime|siparisime|üzerine|uzerine|ekstra)/i.test(lastMessage);
+    const explicitOrderUpdate = /(sipari[şs](?:i|imi|ime|im)?[^.!?\n]{0,40}(?:ekle|ilave|g[üu]ncelle|guncelle|d[üu]zenle|duzenle|de[ğg]i[şs]tir|degistir)|(?:mevcut|önceki|onceki)\s+sipari[şs]|(?:ürün|urun|kalem|miktar)[^.!?\n]{0,30}(?:ekle|ilave|art[ıi]r|azalt)|[^.!?\n]{0,20}\b(?:ekle|ekleyelim|ilave\s+et)\b|g[üu]ncelle\b|guncelle\b)/i;
+    const updateRequest = !!recentOrder &&
+      (sessionHasOrder || /(mevcut\s+sipari[şs]|sipari[şs]ime|siparisime|sipari[şs]imi|siparisimi|önceki\s+sipari[şs]|onceki\s+siparis)/i.test(lastMessage)) &&
+      explicitOrderUpdate.test(lastMessage);
     const newOrderRequest = /(yeni\s+sipariş|yeni\s+siparis|ayrı\s+sipariş|ayri\s+siparis|başka\s+sipariş|baska\s+siparis)/i.test(lastMessage);
     // Taze WhatsApp oturumunda her turda taslagi sifirlama. Aksi halde
     // "Havale" secildikten sonraki onay mesajinda payment/address kaybolur.
@@ -1213,8 +1216,13 @@ export class AiBrainService {
               targetOrderId,
               updated.order_number || targetOrderNumber || '',
             );
+            const updatedNumber = String(updated.order_number || targetOrderNumber || '').trim();
+            const updatedReply = [
+              `Siparişiniz güncellendi.${updatedNumber ? ` Sipariş numaranız: #${updatedNumber}.` : ''}`,
+              updated.total_price > 0 ? `Yeni toplam: ${Number(updated.total_price).toLocaleString('tr-TR')} TL.` : '',
+            ].filter(Boolean).join(' ');
             return {
-              reply: (parsed.reply || response.content).trim(),
+              reply: updatedReply,
               confidence: parsed.confidence || 0,
               orderCreated: false,
               orderId: targetOrderId,
@@ -2949,7 +2957,7 @@ export class AiBrainService {
     }
 
     const thresholdText = `${threshold.toLocaleString('tr-TR')} ${type === 'weight' ? 'kg' : 'adet'}`;
-    const upsell = `İsterseniz siparişinizi ${thresholdText} ve üzerine tamamlayalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor.`;
+    const upsell = `İsterseniz ${candidate.productName} miktarını ${thresholdText} yapalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor.`;
     await this.patchSessionState(sessionId, {
       freeShippingUpsellSuggested: true,
       upsellPending: candidate,
@@ -2970,8 +2978,9 @@ export class AiBrainService {
     if (!(gap > 0)) return null;
 
     if (type === 'weight') {
-      const target = products.find((p) => ['KG', 'GR'].includes(normalizeProductUnit(p.unit)));
-      if (!target) return null;
+      const eligible = products.filter((p) => ['KG', 'GR'].includes(normalizeProductUnit(p.unit)));
+      if (eligible.length !== 1) return null;
+      const target = eligible[0];
       const unit = normalizeProductUnit(target.unit);
       const currentQty = Number(target.quantity) || 0;
       const targetQty = unit === 'GR'
@@ -2989,8 +2998,9 @@ export class AiBrainService {
     }
 
     if (type === 'quantity') {
-      const target = products.find((p) => ['ADET', 'TANE', 'PAKET', 'KOLI', 'TEPSI', 'PALET'].includes(normalizeProductUnit(p.unit)));
-      if (!target || !Number.isInteger(gap)) return null;
+      const eligible = products.filter((p) => ['ADET', 'TANE', 'PAKET', 'KOLI', 'TEPSI', 'PALET'].includes(normalizeProductUnit(p.unit)));
+      if (eligible.length !== 1 || !Number.isInteger(gap)) return null;
+      const target = eligible[0];
       const currentQty = Number(target.quantity) || 0;
       const targetQty = currentQty + gap;
       if (!(targetQty > currentQty)) return null;
@@ -3372,11 +3382,21 @@ export class AiBrainService {
     if (timingQuestion) {
       const todayCargoQuestion =
         /(bugun)[^.!?\n]*(kargo|gonder|teslim|kargoya|cikar)|(kargo|gonder|teslim|kargoya)[^.!?\n]*(bugun)/.test(folded);
-      parts.push(
-        todayCargoQuestion
-          ? this.buildTodayCargoReply(settings)
-          : this.buildCargoTimingReply(existingOrderId ? order : undefined, settings),
-      );
+      const urgencyRequest = /(memnun olurum|memnun oluruz|rica ederim|ricam|aciliyet|acil|elimizden geleni|not al|not dus|not düş|bugun kargolarsan|bugun kargolarsaniz|bugun kargolasan|bugun yetis|bugun yetiş)/.test(folded);
+      const lastAssistantWasTodayCargo = /(bugun kargoya vermeyi hedefliyoruz|bugun kargoya|kargoya vermeyi hedefliyoruz)/.test(foldTr(lastAssistant));
+      if (todayCargoQuestion && (urgencyRequest || lastAssistantWasTodayCargo)) {
+        parts.push(
+          existingOrderId
+            ? 'Merak etmeyin efendim, bugün yetiştirmek için elimizden geleni yapacağız; arkadaşlarımız yoğun bir şekilde çalışıyor. Aciliyet durumunuzu da not olarak iletiyorum.'
+            : 'Merak etmeyin efendim, bugün yetiştirmek için elimizden geleni yapacağız; arkadaşlarımız yoğun bir şekilde çalışıyor.',
+        );
+      } else {
+        parts.push(
+          todayCargoQuestion
+            ? this.buildTodayCargoReply(settings)
+            : this.buildCargoTimingReply(existingOrderId ? order : undefined, settings),
+        );
+      }
     }
     if (paymentClarification) parts.push(paymentClarification);
 
@@ -3811,6 +3831,11 @@ export class AiBrainService {
       const paymentCue = /(dekont|odeme|havale|eft|iban|para|ucret|tutar)/.test(folded);
       const otherCue = /(urun|kargo|siparis|paket|hediye)/.test(folded);
       if (otherCue && !paymentCue) return null;
+    } else {
+      const folded = foldTr(lastMessage);
+      const paymentCue = /(dekont|odeme|havale|eft|iban|para|ucret|tutar|odedim|gonderdim)/.test(folded);
+      const nonPaymentMedia = /(urun|foto|resim|katalog|fiyat|gramaj|ambalaj|beden|kargo|siparis|paket|hediye)/.test(folded);
+      if (nonPaymentMedia && !paymentCue) return null;
     }
 
     // Önce BU oturumun siparişi (yanlış/eski siparişe bulaşmayı önler).

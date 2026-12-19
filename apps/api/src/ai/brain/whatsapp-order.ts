@@ -47,6 +47,13 @@ export function resolveTextPayment(params: {
   const raw = normalize(params.raw);
   const settings = params.settings || {};
 
+  // Adres içindeki "kart 3" (kat 3), "site", "no" gibi kelimeler ödeme sinyali sayılmasın.
+  const addressLike = /(mahalle|mahallesi|cadde|caddesi|sokak|soka[gğ][ıi]|sokagi|apartman|apartman[ıi]|apartmani|blok|kat\b|daire|numara|no\s*\d|[ıi]l[çc]e|ilce)/.test(user);
+  const explicitPaymentCue = /(kap.?da|nakit|havale|iban|eft|transfer|kredi\s*kart|kartla|kart\s*ile|karttan|link|online|paytr|iyzico|web\s*sitesi|website)/.test(user);
+  if (addressLike && !explicitPaymentCue) {
+    return { status: 'none', raw: params.raw };
+  }
+
   if (hasLink(user)) {
     return { status: 'disabled_link', raw: params.raw || params.lastMessage };
   }

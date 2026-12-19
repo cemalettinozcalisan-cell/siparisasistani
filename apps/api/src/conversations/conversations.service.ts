@@ -52,7 +52,7 @@ export class ConversationsService {
       if (orderIds.length > 0) {
         const { data: orderRows } = await this.supabase.db
           .from('orders')
-          .select('id, order_number, total_price')
+          .select('id, order_number, total_price, customer_name')
           .eq('tenant_id', tenantId)
           .in('id', orderIds).limit(orderIds.length);
         (orderRows || []).forEach((o: Record<string, unknown>) => {
@@ -79,6 +79,24 @@ export class ConversationsService {
         const hasOrder = !!sessionData.order_id;
         const orderRow = hasOrder ? ordersById.get(sessionData.order_id) : null;
         const activityOrder = orderMap.get(sessionData.order_id as string);
+        let normalizedSummary: unknown = sessionData.session_data;
+        try {
+          const parsed = typeof sessionData.session_data === 'string'
+            ? JSON.parse(sessionData.session_data)
+            : sessionData.session_data;
+          if (parsed && typeof parsed === 'object') {
+            const summaryObj = parsed as Record<string, unknown>;
+            if (!summaryObj.customer_name) {
+              const fallbackName = String(
+                summaryObj.customerName || orderRow?.customer_name || '',
+              ).trim();
+              if (fallbackName) summaryObj.customer_name = fallbackName;
+            }
+            normalizedSummary = summaryObj;
+          }
+        } catch {
+          /* özet parse edilemezse ham değeri koru */
+        }
 
         results.push({
           id: s.id,
@@ -103,7 +121,7 @@ export class ConversationsService {
             total: orderRow.total_price,
             metadata: activityOrder?.metadata,
           } : null,
-          summary: sessionData.session_data || null,
+          summary: normalizedSummary || null,
           createdAt: sessionData.created_at,
           endedAt: sessionData.ended_at,
         });

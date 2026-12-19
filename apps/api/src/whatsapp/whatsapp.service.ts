@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../common/supabase.client';
 import { AiBrainService } from '../ai/brain/ai-brain.service';
@@ -25,7 +25,7 @@ interface SessionHistoryItem {
 }
 
 @Injectable()
-export class WhatsappService {
+export class WhatsappService implements OnApplicationShutdown {
   private readonly logger = new Logger(WhatsappService.name);
   private readonly batchDebounceMs = Math.max(400, Number(process.env.WHATSAPP_BATCH_MS || 1500) || 1500);
   private readonly batchMaxWaitMs = Math.max(this.batchDebounceMs, Number(process.env.WHATSAPP_BATCH_MAX_MS || 4500) || 4500);
@@ -48,6 +48,15 @@ export class WhatsappService {
     private readonly conversations: WhatsAppConversationsService,
     private readonly whatsapp: MetaWhatsappProvider,
   ) {}
+
+  async onApplicationShutdown(): Promise<void> {
+    // Normal kapanışta bekleyen debounce mesajlarını kaybetmeden işle.
+    const keys = Array.from(this.incomingBatches.keys());
+    if (!keys.length) return;
+    this.logger.log(`WhatsApp kapanış: ${keys.length} bekleyen batch işleniyor`);
+    await Promise.allSettled(keys.map((key) => this.flushBatch(key)));
+    await Promise.allSettled(Array.from(this.conversationQueues.values()));
+  }
 
   get verifyToken(): string {
     return this.config.get<string>('WHATSAPP_VERIFY_TOKEN') || 'siparis2026';
@@ -167,17 +176,28 @@ export class WhatsappService {
           await this.processTextBatch(tenantId, phone, convId, pending, profileName);
         };
 
-        for (const msg of messages) {
+        for (let i = 0; i < messages.length; i++) {
+          const msg = messages[i];
           if (msg.type === 'text') {
             textBatch.push(msg);
             continue;
           }
-          await flushText();
           if (msg.type === 'image' || msg.type === 'document') {
-            await this.processMedia(tenantId, msg, profileName, convId, phone);
-          } else {
-            this.logger.log(`WhatsApp desteklenmeyen mesaj tipi: ${msg.type}`);
+            const leadingTexts = textBatch
+              .map((m) => String(m.text?.body || '').trim())
+              .filter(Boolean);
+            textBatch = [];
+            // Medyadan hemen sonra gelen kısa metinleri aynı kullanıcı turuna kat.
+            while (i + 1 < messages.length && messages[i + 1].type === 'text') {
+              const nextText = String(messages[i + 1].text?.body || '').trim();
+              if (nextText) leadingTexts.push(nextText);
+              i++;
+            }
+            await this.processMedia(tenantId, msg, profileName, convId, phone, leadingTexts);
+            continue;
           }
+          await flushText();
+          this.logger.log(`WhatsApp desteklenmeyen mesaj tipi: ${msg.type}`);
         }
         await flushText();
       } catch (e) {
@@ -218,7 +238,7 @@ export class WhatsappService {
     const text = texts.join('\n');
     const lastMessageId = String(msgs[msgs.length - 1]?.id || '');
 
-    const { sessionId, history } = await this.loadSession(tenantId, phone);
+    const { sessionId, history, hasOrder } = await this.loadSession(tenantId, phone);
     if (!this.isClosingWithoutReply(text, history)) {
       void this.whatsapp.markReadAndTyping(tenantId, lastMessageId).catch(() => undefined);
     }
@@ -302,7 +322,7 @@ export class WhatsappService {
         .update({
           messages: storedMessages,
           updated_at: new Date().toISOString(),
-          status: result.orderCreated || result.sessionClosed ? 'completed' : 'active',
+          status: result.orderCreated || result.sessionClosed || hasOrder ? 'completed' : 'active',
           ...(result.sessionClosed
             ? { end_reason: 'goodbye', ended_at: new Date().toISOString() }
             : {}),
@@ -368,6 +388,7 @@ export class WhatsappService {
     profileName: string,
     convId: string,
     phone: string,
+    leadingTexts: string[] = [],
   ) {
     const media = msg.image || msg.document;
     const mediaId = String(media?.id || '');
@@ -381,6 +402,14 @@ export class WhatsappService {
       }
     }
 
+    for (const part of leadingTexts) {
+      await this.conversations.addMessage({
+        tenantId,
+        conversationId: convId,
+        direction: 'incoming',
+        body: part,
+      });
+    }
     await this.conversations.addMessage({
       tenantId,
       conversationId: convId,
@@ -389,8 +418,9 @@ export class WhatsappService {
       mediaUrl,
     });
 
-    const { sessionId, history } = await this.loadSession(tenantId, phone);
-    history.push({ role: 'customer', content: caption || '[GÖRSEL]' });
+    const { sessionId, history, hasOrder } = await this.loadSession(tenantId, phone);
+    const mediaContent = [...leadingTexts, caption].filter(Boolean).join('\n') || '[GÖRSEL]';
+    history.push({ role: 'customer', content: mediaContent });
 
     // OCR yok: görsel, ödeme bekleyen IBAN siparişi varsa dekont kabul edilir;
     // aksi halde genel görsel kabul cevabı döner.
@@ -417,7 +447,7 @@ export class WhatsappService {
         .update({
           messages: storedMessages,
           updated_at: new Date().toISOString(),
-          status: result.orderCreated || result.sessionClosed ? 'completed' : 'active',
+          status: result.orderCreated || result.sessionClosed || hasOrder ? 'completed' : 'active',
           ...(result.sessionClosed
             ? { end_reason: 'goodbye', ended_at: new Date().toISOString() }
             : {}),
@@ -528,11 +558,11 @@ export class WhatsappService {
   private async loadSession(
     tenantId: string,
     phone: string,
-  ): Promise<{ sessionId: string; history: SessionHistoryItem[] }> {
+  ): Promise<{ sessionId: string; history: SessionHistoryItem[]; hasOrder: boolean }> {
     const run = (windowColumn: 'updated_at' | 'created_at') =>
       this.supabase.db
         .from('conversation_sessions')
-        .select('id, messages')
+        .select('id, messages, order_id')
         .eq('tenant_id', tenantId)
         .eq('phone', phone)
         .eq('channel', 'whatsapp')
@@ -553,7 +583,7 @@ export class WhatsappService {
       } catch {
         history = [];
       }
-      return { sessionId: String(row.id || ''), history };
+      return { sessionId: String(row.id || ''), history, hasOrder: !!row.order_id };
     }
 
     const { data: created } = await this.supabase.db
@@ -571,7 +601,7 @@ export class WhatsappService {
       .select('id')
       .single();
 
-    return { sessionId: String((created as Record<string, unknown>)?.id || ''), history: [] };
+    return { sessionId: String((created as Record<string, unknown>)?.id || ''), history: [], hasOrder: false };
   }
 
   private normalizePhone(value: string): string {

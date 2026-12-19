@@ -37,6 +37,7 @@ async function bootstrap() {
 
   app.useGlobalFilters(new SentryGlobalFilter(), new GlobalExceptionFilter());
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  app.enableShutdownHooks();
 
   const port = process.env.PORT || 3001;
   await app.listen(port);
