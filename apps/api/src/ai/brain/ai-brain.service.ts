@@ -880,6 +880,7 @@ export class AiBrainService {
         )
       : [];
 
+    const previousProductFingerprint = this.productsFingerprint(sessionState.products || []);
     const nameChanged = !!effectiveName && effectiveName !== String(sessionState.customerName || '').trim();
     const invalidNameCleared = !effectiveName && !!String(sessionState.customerName || '').trim();
     if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || invalidNameCleared || companyName || identityNumber || taxOffice || (input.channel === 'instagram' && effectivePhone)) {
@@ -1036,6 +1037,8 @@ export class AiBrainService {
         parsed.reply = blockReply;
       }
     }
+    const productsChanged = !productBlocked
+      && this.productsFingerprint(parsed.products || []) !== previousProductFingerprint;
 
     // Kargo/toplamı yalnızca özet/onay/sipariş sonucu veya açık fiyat sorusunda göster.
     // Ürün ekleme ve adres sorularında her cevaba kargo/toplam ekleme.
@@ -1066,6 +1069,26 @@ export class AiBrainService {
       }
     } catch (e) {
       this.logger.warn(`Pricing summary failed: ${(e as Error).message}`);
+    }
+
+    // Metin kanallarında ürün/miktar seçildikten hemen sonra, isim/adres
+    // sormadan önce kampanya/ücretsiz kargo teklifini deterministik sun.
+    const freeShippingOfferReply = await this.maybeBuildPreNameFreeShippingOffer({
+      input,
+      sessionId,
+      sessionState,
+      products: parsed.products || [],
+      confirmed: !!parsed.confirmed,
+      settings,
+      orderContextId,
+      productsChanged,
+      productBlocked,
+      infoRequest,
+      closingMessage,
+    });
+    if (freeShippingOfferReply) {
+      parsed.confirmed = false;
+      parsed.reply = freeShippingOfferReply;
     }
 
     const validation = this.validator.validate({
@@ -1100,16 +1123,6 @@ export class AiBrainService {
       tokenCompletion: response.usage?.completionTokens,
       success: true,
     });
-
-    parsed.reply = await this.maybeAppendInstagramFreeShippingUpsell(
-      input,
-      sessionId,
-      sessionState,
-      parsed.reply || response.content,
-      parsed.products,
-      !!parsed.confirmed,
-      settings,
-    );
 
     await this.maybeRecordProductInfoRequest(
       input,
@@ -3215,40 +3228,49 @@ export class AiBrainService {
     };
   }
 
-  private async maybeAppendInstagramFreeShippingUpsell(
-    input: BrainInput,
-    sessionId: string,
-    sessionState: BrainSessionState,
-    currentReply: string,
-    parsedProducts: { product_name?: string; quantity?: number; unit?: string }[] | undefined,
-    confirmed: boolean,
-    settings: Record<string, unknown> | null | undefined,
-  ): Promise<string> {
-    const reply = String(currentReply || '').trim();
-    const lastMessage = input.messages[input.messages.length - 1]?.content || '';
-    if ((input.channel !== 'instagram' && input.channel !== 'whatsapp') || !reply || confirmed) return reply;
-    if (/(fiyat|ne\s*kadar|i\u00e7erik|icerik|saklama|saklan)/i.test(lastMessage)) return reply;
-    if (sessionState.freeShippingUpsellSuggested || sessionState.orderTargetId) return reply;
-    if (!this.isCompleteCustomerName(sessionState.customerName)) return reply;
-    if (/(ad[ıi]n[ıi]z[ıi].*soyad[ıi]n[ıi]z[ıi]|ad[ıi]n[ıi]z[ıi]\s+ve\s+soyad[ıi]n[ıi]z[ıi]|soyad[ıi]n[ıi]z[ıi])/i.test(foldTr(reply))) return reply;
-    if (!settings || settings.cargo_free_enabled !== true) return reply;
+  private productsFingerprint(
+    products: { product_name?: string; quantity?: number; unit?: string }[],
+  ): string {
+    return this.normalizeUpsellProducts(products)
+      .map((p) => `${normalizeProductName(p.product_name)}|${Number(p.quantity) || 0}|${normalizeProductUnit(p.unit)}`)
+      .sort()
+      .join(';');
+  }
+
+  private async maybeBuildPreNameFreeShippingOffer(params: {
+    input: BrainInput;
+    sessionId: string;
+    sessionState: BrainSessionState;
+    products: { product_name?: string; quantity?: number; unit?: string }[];
+    confirmed: boolean;
+    settings: Record<string, unknown> | null | undefined;
+    orderContextId?: string;
+    productsChanged: boolean;
+    productBlocked: boolean;
+    infoRequest: boolean;
+    closingMessage: boolean;
+  }): Promise<string | null> {
+    const { input, sessionId, sessionState, settings } = params;
+    if (input.channel !== 'whatsapp' && input.channel !== 'instagram') return null;
+    if (!params.products.length || !params.productsChanged || params.confirmed) return null;
+    if (params.productBlocked || params.infoRequest || params.closingMessage) return null;
+    if (params.orderContextId || sessionState.orderTargetId || sessionState.upsellPending) return null;
+    if (sessionState.freeShippingUpsellSuggested) return null;
+    if (!settings || settings.cargo_free_enabled !== true) return null;
 
     const type = String(settings.cargo_free_type || 'amount');
+    if (type !== 'weight' && type !== 'quantity') return null;
     const threshold = type === 'weight'
       ? Number(settings.cargo_free_weight || 0)
-      : type === 'quantity'
-        ? Number(settings.cargo_free_quantity || 0)
-        : 0;
-    if (!(threshold > 0)) return reply;
+      : Number(settings.cargo_free_quantity || 0);
+    if (!(threshold > 0)) return null;
 
-    const parsedNorm = this.normalizeUpsellProducts(parsedProducts);
-    const sessionNorm = this.normalizeUpsellProducts(sessionState.products);
-    const products = parsedNorm.length > 0 ? parsedNorm : sessionNorm;
-    if (!products.length) return reply;
+    const products = this.normalizeUpsellProducts(params.products);
+    if (!products.length) return null;
 
-    let current = 0;
+    let quote: OrderPricingQuote;
     try {
-      const quote = await this.pricing.quote(
+      quote = await this.pricing.quote(
         input.tenantId,
         products.map((p) => ({
           product_name: String(p.product_name || ''),
@@ -3256,37 +3278,32 @@ export class AiBrainService {
           unit: p.unit,
         })),
       );
-      if (!quote.items.length || quote.free_shipping) return reply;
-      current = type === 'weight' ? quote.total_weight_kg : quote.total_quantity;
     } catch {
-      return reply;
+      return null;
     }
+    if (!quote.items.length || quote.free_shipping) return null;
 
-    if (!(current > 0) || current >= threshold || threshold - current > 1) return reply;
+    const current = type === 'weight' ? quote.total_weight_kg : quote.total_quantity;
+    if (!(current > 0) || current >= threshold || threshold - current > 1) return null;
 
     const candidate = this.buildUpsellCandidate(products, current, threshold, type);
-    if (!candidate) return reply;
-
-    if (/ucretsiz[^.!?\n]{0,30}kargo|kargo[^.!?\n]{0,30}ucretsiz/.test(foldTr(reply))) {
-      await this.patchSessionState(sessionId, {
-        freeShippingUpsellSuggested: true,
-        upsellPending: candidate,
-      });
-      sessionState.freeShippingUpsellSuggested = true;
-      sessionState.upsellPending = candidate;
-      return reply;
-    }
+    if (!candidate) return null;
 
     const thresholdText = `${threshold.toLocaleString('tr-TR')} ${type === 'weight' ? 'kg' : 'adet'}`;
-    const upsell = `İsterseniz ${candidate.productName} miktarını ${thresholdText} yapalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor.`;
+    const summary = products
+      .map((p) => `${this.formatUpsellQty(Number(p.quantity) || 0)} ${this.upsellUnitLabel(String(p.unit || 'KG'))} ${p.product_name}`)
+      .join(', ');
+    const subtotal = Number(quote.subtotal || quote.total || 0);
+    const priceText = subtotal > 0 ? ` Ürün bedeli: ${subtotal.toLocaleString('tr-TR')} TL.` : '';
+    const offer = `Tabii efendim, ${summary} not aldım.${priceText} İsterseniz ${candidate.productName} miktarını ${thresholdText} yapalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor. ${thresholdText} yapalım mı?`;
+
     await this.patchSessionState(sessionId, {
       freeShippingUpsellSuggested: true,
       upsellPending: candidate,
     });
     sessionState.freeShippingUpsellSuggested = true;
     sessionState.upsellPending = candidate;
-    const separator = /[.!?]$/.test(reply) ? ' ' : '. ';
-    return `${reply}${separator}${upsell}`.trim();
+    return offer;
   }
 
   private buildUpsellCandidate(
@@ -3418,10 +3435,15 @@ export class AiBrainService {
     }
 
     const compact = foldTr(lastMessage).replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const negative = /(hayir|yok|gerek yok|istemiyorum|vazgec|bosver|olmaz|degil)/.test(compact);
+    const qtyPattern = (value: number) => new RegExp(`(^|[^0-9])${String(value).replace('.', '[.,]')}([^0-9]|$)`);
+    const mentionsTargetQty = qtyPattern(pending.targetQty).test(compact);
+    const mentionsOnlyCurrentQty = qtyPattern(pending.currentQty).test(compact) && !mentionsTargetQty;
+    const negative = /(hayir|yok|gerek yok|istemiyorum|vazgec|bosver|olmaz|degil|kalsin|kalsın)/.test(compact)
+      || (mentionsOnlyCurrentQty && /(olsun|yeter|kalsin|kalsın|devam)/.test(compact));
     const wordCount = compact ? compact.split(/\s+/).length : 0;
-    const affirmative = !negative && !/[?]/.test(lastMessage) && wordCount > 0 && wordCount <= 4 &&
-      /(evet|tamam|olur|kabul|peki|oldu|isterim|yapalim|ekle)/.test(compact);
+    const affirmative = !negative && !/[?]/.test(lastMessage) && wordCount > 0 && wordCount <= 5 &&
+      (/(evet|tamam|olur|kabul|peki|oldu|isterim|yapalim|yapalım|ekle|olsun|tamamla)/.test(compact)
+        || (mentionsTargetQty && /(kg|kilo|adet|tane|sap|paket)/.test(compact)));
 
     if (!affirmative && !negative) {
       await this.patchSessionState(sessionId, { upsellPending: undefined });
