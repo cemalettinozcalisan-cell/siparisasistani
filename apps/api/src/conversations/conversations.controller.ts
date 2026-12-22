@@ -158,8 +158,7 @@ export class ConversationsController {
             .eq('instagram_user_id', igUserId)
             .maybeSingle();
           if (igConv?.id) {
-            const sessionStart = String((session as any).created_at || '');
-            const sessionEnd = String((session as any).ended_at || new Date().toISOString());
+            const messageWindow = await this.resolveSessionMessageWindow(tenantId, session as Record<string, unknown>);
             let query = this.supabase.db
               .from('instagram_messages')
               .select('id, direction, body, created_at')
@@ -167,8 +166,8 @@ export class ConversationsController {
               .eq('conversation_id', igConv.id)
               .order('created_at', { ascending: true })
               .limit(500);
-            if (sessionStart) query = query.gte('created_at', sessionStart);
-            if (sessionEnd) query = query.lte('created_at', sessionEnd);
+            if (messageWindow.start) query = query.gte('created_at', messageWindow.start);
+            if (messageWindow.end) query = query.lte('created_at', messageWindow.end);
             const { data: actualMessages } = await query;
             if (actualMessages?.length) {
               transcript = actualMessages.map((m: any) => ({
@@ -197,8 +196,7 @@ export class ConversationsController {
             .map((c: Record<string, unknown>) => String(c.id || ''))
             .filter(Boolean);
           if (convIds.length) {
-            const sessionStart = String((session as any).created_at || '');
-            const sessionEnd = String((session as any).ended_at || new Date().toISOString());
+            const messageWindow = await this.resolveSessionMessageWindow(tenantId, session as Record<string, unknown>);
             let query = this.supabase.db
               .from('whatsapp_messages')
               .select('id, direction, body, message, media_url, created_at')
@@ -206,8 +204,8 @@ export class ConversationsController {
               .in('conversation_id', convIds)
               .order('created_at', { ascending: true })
               .limit(500);
-            if (sessionStart) query = query.gte('created_at', sessionStart);
-            if (sessionEnd) query = query.lte('created_at', sessionEnd);
+            if (messageWindow.start) query = query.gte('created_at', messageWindow.start);
+            if (messageWindow.end) query = query.lte('created_at', messageWindow.end);
             const { data: actualMessages } = await query;
             waMessages = (actualMessages || []) as any[];
           }
@@ -259,6 +257,37 @@ export class ConversationsController {
     } catch (e) {
       this.logger.warn('Supabase detail query failed, returning mock');
       return this.getMockDetail(sessionId);
+    }
+  }
+
+  /**
+   * Oturum mesaj penceresi: başlangıç oturumun createdAt'ı, bitiş ise aynı
+   * telefon/kanaldaki BİR SONRAKİ oturumun createdAt'ıdır. ended_at sipariş
+   * anında yazıldığı için üst sınır olarak kullanılmaz; sipariş sonrası
+   * doğum günü/veda mesajları panelde görünür.
+   */
+  private async resolveSessionMessageWindow(
+    tenantId: string,
+    session: Record<string, unknown>,
+  ): Promise<{ start: string; end: string }> {
+    const start = String(session.created_at || '');
+    const phone = String(session.phone || '').trim();
+    const channel = String(session.channel || '').trim();
+    if (!start || !phone || !channel) return { start, end: '' };
+    try {
+      const { data: nextSessions } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('created_at')
+        .eq('tenant_id', tenantId)
+        .eq('channel', channel)
+        .eq('phone', phone)
+        .gt('created_at', start)
+        .order('created_at', { ascending: true })
+        .limit(1);
+      const nextStart = String((nextSessions?.[0] as Record<string, unknown> | undefined)?.created_at || '');
+      return { start, end: nextStart };
+    } catch {
+      return { start, end: '' };
     }
   }
 

@@ -226,7 +226,7 @@ export class OrderAiToolsService {
           const rawKey = canonicalizeProductQuery(product_name);
           const hasType = /kangal|sap|acısız|acisiz|acılı|acili|normal|klasik|dana|parmak|kuzu|ceviz|isot|bahar/.test(rawKey);
           if (rawKey === 'sucuk' || (rawKey.includes('sucuk') && !hasType)) {
-            return { ok: false, error: 'Sucuk çeşidi belirtilmedi. Müşteriye hangi çeşit olduğunu sor (ör. kangal, dana parmak, acılı parmak). Müşteri sap istemedikçe sap seçeneklerini önerme.' };
+            return { ok: false, error: 'Sucuk çeşidi belirtilmedi. Müşteriye hangi çeşit olduğunu sor; seçenekleri panel kataloğundaki ürün adlarından al. Müşteri sap istemedikçe sap seçeneklerini önerme.' };
           }
           // Katmanlı ürün çözümleme: tam ad / alias / benzersiz yazım toleransı.
           // Eşleşmeyen veya belirsiz ürünle 0 TL'lik sipariş oluşmasını engelle.

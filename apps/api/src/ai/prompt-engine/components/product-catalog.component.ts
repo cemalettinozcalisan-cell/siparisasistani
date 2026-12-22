@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ProductLookupService } from '../../../common/product-lookup.service';
 import { normalizeProductName } from '../../../common/product-name';
+import { formatSapGramOptions, isSapProductRow } from '../../../common/sucuk-price-list';
 import { PromptContext } from '../prompt-engine.service';
 
 @Injectable()
@@ -26,7 +27,9 @@ export class ProductCatalogComponent {
       .find((name) => {
         const key = normalizeProductName(name);
         return key.includes('kangal') && key.includes('sucuk') && !key.includes('sap') && !key.includes('parmak');
-      }) || 'Dana Kangal Sucuk';
+      }) || '';
+    const kangalKgLabel = kangalKgName || 'kilogram olarak satılan kangal sucuk';
+    const sapGramOptions = formatSapGramOptions(products as Record<string, unknown>[]);
 
     for (const p of products as Record<string, unknown>[]) {
       const name = p['product_name'] || '';
@@ -70,12 +73,7 @@ export class ProductCatalogComponent {
 
       lines.push(line);
 
-      const nameKey = String(name).toLocaleLowerCase('tr-TR');
-      const categoryKey = String(category).toLocaleLowerCase('tr-TR');
-      const isSapProduct = saleTypes.includes('SAP')
-        || categoryKey.includes('sap sucuk')
-        || nameKey.includes('sap')
-        || /sap\s*sucuk/i.test(aiRules);
+      const isSapProduct = isSapProductRow(p);
       if (isSapProduct) {
         const gram = Number(p['avg_weight_gr']) || 0;
         const sapSaleUnit = saleTypes.includes('PAKET') ? 'PAKET' : saleTypes.includes('SAP') ? 'SAP' : unit;
@@ -89,9 +87,9 @@ export class ProductCatalogComponent {
       lines.push(...sapLines);
       lines.push('SAP KURALLARI:');
       lines.push('- Bu bölümdeki ürünler panelde SAP sucuk olarak tanımlı aktif seçeneklerdir. Müşteri açıkça "sap" veya "sap sucuk" demedikçe/sormadıkça bu seçeneklerden bahsetme, önerme.');
-      lines.push(`- Müşteri sap sucuk sorarsa SEÇENEKLERİ kibar bir dille say; sap sucukların gramajının değişkenlik gösterebileceğini, isterse KG olarak (${kangalKgName}) satın alabileceğini söyle.`);
-      lines.push('- Müşteri sap sucukta ısrar ederse hangi gramajdan istediğini sor (ör. paneldeki 300/400/650 gr seçenekleri). Gramaj söylemeden "4 sap" derse kendiliğinden bir gramaj SEÇME; hangi gramaj olduğunu sor. Seçilen ürünü paneldeki adıyla ve PAKET olarak siparişe al (1 sap = 1 paket).');
-      lines.push(`- "Sap sucuk" ${kangalKgName} KG ürünü ile aynı değildir; müşteriyi ${kangalKgName} KG ürününe yönlendirme.`);
+      lines.push(`- Müşteri sap sucuk sorarsa SEÇENEKLERİ kibar bir dille say; sap sucukların gramajının değişkenlik gösterebileceğini, isterse KG olarak (${kangalKgLabel}) satın alabileceğini söyle.`);
+      lines.push(`- Müşteri sap sucukta ısrar ederse hangi gramajdan istediğini sor${sapGramOptions ? ` (paneldeki seçenekler: ${sapGramOptions})` : ''}. Gramaj söylemeden "4 sap" derse kendiliğinden bir gramaj SEÇME; hangi gramaj olduğunu sor. Seçilen ürünü paneldeki adıyla ve PAKET olarak siparişe al (1 sap = 1 paket).`);
+      lines.push(`- "Sap sucuk" ${kangalKgLabel} ile aynı değildir; müşteriyi ${kangalKgLabel} ürününe yönlendirme.`);
     } else {
       lines.push('[SAP SUCUK SEÇENEKLERİ]');
       lines.push('Panelde aktif SAP sucuk ürünü TANIMLI DEĞİL.');
@@ -105,7 +103,7 @@ export class ProductCatalogComponent {
     lines.push('- GR = gram ile satılır. Ürünün fiyatı 1 gram fiyatıdır; "200 gr" derse quantity=200, unit=GR kullan.');
     lines.push('- PAKET = paket bazında satılır. Ürünün fiyatı 1 paket fiyatıdır; paket gramajı ürünün [Paket: X gr] bilgisindedir. Müşteri "1 paket" derse quantity=1, unit=PAKET kullan.');
     lines.push('- PAKET üründe müşteri paket gramajını söylerse (ör. 200 gr paket için "200 gr") bunu 1 PAKET olarak anla; katları da paket adedine çevir. Gramaj pakete uymuyorsa uydurma, açıkla.');
-    lines.push(`- SAP sucuk seçenekleri panelde ayrı ürünlerdir (genellikle "Sap Sucuk" kategorisinde veya adında "Sap" geçer). Bu ürünler PAKET olarak tanımlıysa PAKET kuralı geçerlidir (1 sap = 1 paket) ve toplam KESİNDİR. Yalnızca sale_types içinde SAP olan ürünlerde değişken ağırlık/SAP kuralı uygulanır. Müşteri sap sucuk isterse [SAP SUCUK SEÇENEKLERİ] bölümünü kullan; "sap sucuk" ${kangalKgName} KG ile aynı değildir.`);
+    lines.push(`- SAP sucuk seçenekleri panelde ayrı ürünlerdir (genellikle "Sap Sucuk" kategorisinde veya adında "Sap" geçer). Bu ürünler PAKET olarak tanımlıysa PAKET kuralı geçerlidir (1 sap = 1 paket) ve toplam KESİNDİR. Yalnızca sale_types içinde SAP olan ürünlerde değişken ağırlık/SAP kuralı uygulanır. Müşteri sap sucuk isterse [SAP SUCUK SEÇENEKLERİ] bölümünü kullan; "sap sucuk" ${kangalKgLabel} ile aynı değildir.`);
     lines.push('- ADET = tek tek satılır. Müşteri "5 tane" derse adet olarak al.');
     lines.push('- KOLI = koli bazında satılır.');
     lines.push('- TEPSI = tepsi bazında satılır. Müşteri "tepsi" derse tepsi olarak al.');

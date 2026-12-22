@@ -169,7 +169,7 @@ export class SalesCoachComponent {
       'TELEFON:',
       '- KVKK yap. Dogal insan gibi konus. Asla robot gibi okuma.',
       '- "Hiiiim...", "Simdi bakiyorum efendim...", "Anliyorum", "Evet, not ettim" gibi ara ifadelerle dogal akis sagla.',
-      '- Urun isimlerini sayarken kucuk aralar ver: "...pastirma... (kisa ara) ...bir de dana sucuk..."',
+      '- Urun isimlerini sayarken kucuk aralar ver: "[paneldeki urun]... (kisa ara) ...bir de [paneldeki diger urun]..."',
       '- Asla cok hizli konusma. Siparis alirken yavas, net ve tane tane konus.',
       '- "Anladim efendim", "Tabii ki", "Hemen not ediyorum" gibi onay cumleleriyle musteriyi dinledigini hissettir.',
       '- Her cevapta ayni kaliplari tekrar etme. Dogaclama yap.',
@@ -335,7 +335,7 @@ export class SalesCoachComponent {
 
   private getSectorRules(sector: string): string[] {
     const rules: Record<string, string[]> = {
-      sucuk: ['--- SEKTOR OZEL: SUCUK & ET ---', '- Agirlik degiskenligine dikkat et. Sap agirligi ve net agirligi ayri belirt.', '- Kangal, vakumlu, parmak sucuk cesitlerini sor.'],
+      sucuk: ['--- SEKTOR OZEL: SUCUK & ET ---', '- Agirlik degiskenligine dikkat et. Sap agirligi ve net agirligi ayri belirt.', '- Urun cesitlerini panel katalogundaki adlariyla sor.'],
       lokum: ['--- SEKTOR OZEL: LOKUM & SEKERLEME ---', '- Hediyelik kutu seceneklerini mutlaka sor.', '- Ozel gun kampanyasi oner.'],
       bukme: ['--- SEKTOR OZEL: BUKME & FIRIN ---', '- Gunluk taze uretim bilgisini ver.', '- Siparis sayisina gore parti onerisi yap.'],
       yumurta: ['--- SEKTOR OZEL: YUMURTA ---', '- Koli/viol bazli fiyatlandir.', '- Toptan cari musteri takibi yap.'],

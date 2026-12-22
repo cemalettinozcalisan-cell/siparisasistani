@@ -11,7 +11,17 @@ import { ComplaintProcessorService } from '../../complaint-processor/complaint-p
 import { CargoTrackingService } from '../../cargo-tracking/cargo-tracking.service';
 import { SupabaseService } from '../../common/supabase.client';
 import { ProductLookupService } from '../../common/product-lookup.service';
-import { canonicalizeProductQuery, normalizeProductUnit } from '../../common/product-name';
+import { canonicalizeProductQuery, normalizeProductName, normalizeProductUnit } from '../../common/product-name';
+import {
+  formatKgSucukPriceList,
+  formatSapGramOptions,
+  formatSapSucukPriceList,
+  isSapProductRow,
+  kgSucukRows,
+  kgSucukVariantNames,
+  productGram,
+  sapSucukRows,
+} from '../../common/sucuk-price-list';
 import { ChannelHealthService } from '../../channel-health/channel-health.service';
 import { parseBirthday, parseBirthdayIntent } from '../order-normalize';
 import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './whatsapp-order';
@@ -89,6 +99,12 @@ interface BrainSessionState {
     unit: string;
     threshold: number;
     thresholdType: 'weight' | 'quantity';
+  };
+  unitClarificationPending?: {
+    kind: 'kangal_vs_kg' | 'sap_gram';
+    quantity: number;
+    kangalHint?: boolean;
+    productName?: string;
   };
   postDekontInfoPending?: boolean;
   postDekontInfoOrderId?: string;
@@ -278,7 +294,16 @@ export class AiBrainService {
           .update({ session_data: { skipMemory: true } })
           .eq('id', newSessionId);
       }
-      await this.endSession(sessionId, 'reset');
+      const { data: resetSessionRow } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('status, order_id')
+        .eq('id', sessionId)
+        .maybeSingle();
+      const preserveCompletedOrderSession = String(resetSessionRow?.status || '') === 'completed'
+        || !!resetSessionRow?.order_id;
+      if (!preserveCompletedOrderSession) {
+        await this.endSession(sessionId, 'reset');
+      }
       // Aynı telefon/kanaldaki DİĞER aktif oturumları da kapat (eski hatırlatma kaynağı kalmasın).
       await this.supabase.db
         .from('conversation_sessions')
@@ -449,6 +474,19 @@ export class AiBrainService {
       : undefined;
     const existingOrderNumber = lastOrder?.orderNumber;
 
+    // Yan soru/komut handler'ları LLM'den önce dönebilir; bekleyen isim sorusu
+    // ile aynı mesajda gelen ad-soyadı kaybolmadan kaydet.
+    await this.maybeCaptureNameFromMixedMessage(input, lastMessage, sessionId, sessionState);
+
+    const unitClarificationReply = await this.maybeHandleUnitClarification(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      duplicateWarning,
+    );
+    if (unitClarificationReply) return unitClarificationReply;
+
     // Step 4.5: Dekont alındı tespiti — müşteri "ödedim / dekont attım" beyan ederse,
     // bekleyen IBAN siparişi varsa otomatik esnaf bildirimi tetiklenir (AI çağrısı yapılmaz).
     const dekontReply = await this.maybeHandleDekont(input, lastMessage, sessionId);
@@ -541,6 +579,14 @@ export class AiBrainService {
       duplicateWarning,
     );
     if (wholesaleInfoReply) return wholesaleInfoReply;
+
+    const priceListReply = await this.maybeHandleProductPriceList(
+      input,
+      lastMessage,
+      sessionId,
+      duplicateWarning,
+    );
+    if (priceListReply) return priceListReply;
 
     const discountReply = await this.maybeHandleInstagramDiscountQuestion(input, lastMessage, sessionId);
     if (discountReply) return discountReply;
@@ -962,11 +1008,17 @@ export class AiBrainService {
         if (!resolved) {
           productBlocked = true;
           const canonicalQuery = canonicalizeProductQuery(rawName);
-          blockReply = canonicalQuery === 'sucuk'
-            ? 'Hangi sucuk çeşidini istersiniz? Dana Kangal, Dana Parmak veya Acılı Parmak seçeneklerimiz var.'
-            : rawName
+          if (canonicalQuery === 'sucuk') {
+            const activeRows = await this.productLookup.listActive(input.tenantId);
+            const names = kgSucukVariantNames(activeRows);
+            blockReply = names.length
+              ? `Hangi sucuk çeşidini istersiniz? ${names.join(', ')} seçeneklerimiz var.`
+              : 'Hangi sucuk çeşidini istersiniz?';
+          } else {
+            blockReply = rawName
               ? `"${rawName}" ürününü katalogda net olarak bulamadım. Hangi ürünü istediğinizi tekrar yazabilir misiniz?`
               : 'Hangi ürünü istediğinizi tekrar yazabilir misiniz?';
+          }
           break;
         }
         const canonical = String(resolved.product_name || rawName).trim();
@@ -2386,6 +2438,282 @@ export class AiBrainService {
     };
   }
 
+  /** Kalan ad-soyad sorusuna aynı mesajda yanıt verilip yan soru sorulursa adı kaydet. */
+  private async maybeCaptureNameFromMixedMessage(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+  ): Promise<void> {
+    if (input.channel === 'phone' || this.isCompleteCustomerName(sessionState.customerName)) return;
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const foldedAssistant = foldTr(lastAssistant);
+    if (!/(ad[ıi]n[ıi]z[ıi].*soyad[ıi]n[ıi]z[ıi]|ad[ıi]n[ıi]z[ıi]\s+ve\s+soyad[ıi]n[ıi]z[ıi]|isminiz|ad[ıi]n[ıi]z[ıi]\s+nedir)/i.test(foldedAssistant)) return;
+
+    const correction = this.extractNameCorrection(lastMessage, sessionState.customerName || '');
+    const candidate = correction || this.extractLeadingNameFromMessage(lastMessage);
+    if (!candidate || !this.isCompleteCustomerName(candidate)) return;
+    await this.patchSessionState(sessionId, { customerName: candidate });
+    sessionState.customerName = candidate;
+  }
+
+  private extractLeadingNameFromMessage(message: string): string | null {
+    const raw = String(message || '').trim().replace(/[?!.,;:]+$/g, '');
+    if (!raw) return null;
+    const tokens = raw.split(/\s+/).map((token) => token.replace(/^["'“”‘’]+|["'“”‘’.,!;:?]+$/g, ''));
+    const leading: string[] = [];
+    for (const token of tokens) {
+      if (!token) break;
+      const key = foldNameKey(token);
+      if (['adim', 'ismim', 'benim', 'ben'].includes(key)) continue;
+      if (!isNameToken(token)) break;
+      leading.push(token);
+      if (leading.length >= 4) break;
+    }
+    if (leading.length < 2) return null;
+    return titleCaseTr(leading.join(' '));
+  }
+
+  private hasExplicitWeightUnit(folded: string): boolean {
+    if (!/\d/.test(folded)) return false;
+    return /(?:^|[\s\d])(?:kg|kilo|kilogram|gr|gram)[a-zçğıöşü]*/.test(folded);
+  }
+
+  private hasPieceUnit(folded: string): boolean {
+    return /\b(adet|tane|sap|sapi|bag|bağ|kangal|demet)\b/.test(folded);
+  }
+
+  private extractFirstNumber(folded: string): number | null {
+    const match = folded.match(/(\d+(?:[.,]\d+)?)/);
+    if (!match) return null;
+    const value = Number(match[1].replace(',', '.'));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+
+  private extractGramFromMessage(folded: string, rows: Record<string, unknown>[]): number | null {
+    const explicit = folded.match(/(\d{2,4})\s*(?:gr|gram)[a-zçğıöşü]*/);
+    if (explicit) {
+      const value = Number(explicit[1]);
+      if (Number.isFinite(value) && value > 0) return value;
+    }
+    if (/(tl|lira)\b/.test(folded) && !/(gr|gram)/.test(folded)) return null;
+    const available = sapSucukRows(rows).map(productGram).filter((value) => value > 0);
+    if (!available.length) return null;
+    const matches = Array.from(folded.matchAll(/\d{2,4}/g))
+      .map((m) => Number(m[0]))
+      .filter((value) => available.includes(value));
+    return matches.length ? matches[0] : null;
+  }
+
+  private buildSapGramQuestion(rows: Record<string, unknown>[], quantity: number): string {
+    const options = formatSapGramOptions(rows);
+    return `Tabii efendim, ${this.formatUpsellQty(quantity)} adet için hangi gramajı istersiniz?${options ? ` ${options} seçeneklerimiz var.` : ''}`;
+  }
+
+  private async maybeHandleUnitClarification(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    if (input.incomingAttachment) return null;
+    const folded = foldTr(lastMessage);
+    const base = {
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'ORDER',
+    };
+    const pending = sessionState.unitClarificationPending;
+
+    if (pending?.kind === 'kangal_vs_kg') {
+      if (this.hasExplicitWeightUnit(folded)) {
+        const isGramOnly = /(?:gr|gram)[a-zçğıöşü]*/.test(folded) && !/(kg|kilo|kilogram)/.test(folded);
+        if (pending.kangalHint && !isGramOnly) {
+          const rows = await this.productLookup.listActive(input.tenantId);
+          const target = kgSucukRows(rows).find((row) => normalizeProductName(row['product_name']).includes('kangal'));
+          if (target) {
+            const quantity = this.extractFirstNumber(folded) || pending.quantity;
+            const targetName = String(target['product_name'] || '').trim();
+            const item = { product_name: targetName, quantity, unit: 'KG' };
+            const existing = this.normalizeUpsellProducts(sessionState.products)
+              .filter((p) => normalizeProductName(p.product_name) !== normalizeProductName(targetName));
+            const updatedProducts = [...existing, item];
+            await this.patchSessionState(sessionId, {
+              products: updatedProducts,
+              unitClarificationPending: undefined,
+            });
+            sessionState.products = updatedProducts;
+            sessionState.unitClarificationPending = undefined;
+            let priceLine = '';
+            try {
+              const quote = await this.pricing.quote(input.tenantId, updatedProducts);
+              if (quote.items.length && quote.total > 0) {
+                priceLine = ` Toplam: ${quote.total.toLocaleString('tr-TR')} TL.`;
+              }
+            } catch { /* fiyat özeti alınamazsa devam et */ }
+            const nextStep = this.upsellNextStep(sessionState);
+            return {
+              ...base,
+              reply: `Tabii efendim, ${this.formatUpsellQty(quantity)} kg ${targetName} seçtiniz.${priceLine}${nextStep ? ' ' + nextStep : ''}`,
+            };
+          }
+        }
+        await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
+        sessionState.unitClarificationPending = undefined;
+        return null;
+      }
+      if (!this.hasPieceUnit(folded)) {
+        if (/(kargo|fiyat|adres|odeme|dekont|havale|iban|iptal|siparis|sipariş|merhaba|tesekkur|teşekkür)/.test(folded)) {
+          await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
+          sessionState.unitClarificationPending = undefined;
+          return null;
+        }
+        const rows = await this.productLookup.listActive(input.tenantId);
+        const quantity = pending.quantity || this.extractFirstNumber(folded) || 1;
+        return {
+          ...base,
+          reply: `Efendim, ${this.formatUpsellQty(quantity)} kg mı yoksa ${this.formatUpsellQty(quantity)} adet (sap) mı istiyorsunuz?${formatSapGramOptions(rows) ? ` Adet olarak ${formatSapGramOptions(rows)} seçeneklerimiz var.` : ''}`,
+        };
+      }
+
+      const rows = await this.productLookup.listActive(input.tenantId);
+      const quantity = pending.quantity || this.extractFirstNumber(folded) || 1;
+      if (!sapSucukRows(rows).length) {
+        await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
+        sessionState.unitClarificationPending = undefined;
+        return null;
+      }
+      const nextPending = { kind: 'sap_gram' as const, quantity };
+      await this.patchSessionState(sessionId, { unitClarificationPending: nextPending });
+      sessionState.unitClarificationPending = nextPending;
+      return { ...base, reply: this.buildSapGramQuestion(rows, quantity) };
+    }
+
+    if (pending?.kind === 'sap_gram') {
+      const rows = await this.productLookup.listActive(input.tenantId);
+      const gram = this.extractGramFromMessage(folded, rows);
+      if (gram != null) {
+        const target = sapSucukRows(rows).find((row) => productGram(row) === gram) || null;
+        if (!target) {
+          return { ...base, reply: this.buildSapGramQuestion(rows, pending.quantity) };
+        }
+        const targetName = String(target['product_name'] || '').trim();
+        const saleTypes = parseSaleTypes(target['sale_types']);
+        const unit = saleTypes.includes('PAKET') ? 'PAKET' : saleTypes.includes('SAP') ? 'SAP' : normalizeProductUnit(target['unit']);
+        const item = { product_name: targetName, quantity: pending.quantity, unit };
+        const existing = this.normalizeUpsellProducts(sessionState.products)
+          .filter((p) => normalizeProductName(p.product_name) !== normalizeProductName(targetName));
+        const updatedProducts = [...existing, item];
+        await this.patchSessionState(sessionId, {
+          products: updatedProducts,
+          unitClarificationPending: undefined,
+        });
+        sessionState.products = updatedProducts;
+        sessionState.unitClarificationPending = undefined;
+
+        let priceLine = '';
+        try {
+          const quote = await this.pricing.quote(input.tenantId, updatedProducts);
+          if (quote.items.length && quote.total > 0) {
+            priceLine = ` Toplam: ${quote.total.toLocaleString('tr-TR')} TL.`;
+          }
+        } catch { /* fiyat özeti alınamazsa devam et */ }
+        const nextStep = this.upsellNextStep(sessionState);
+        return {
+          ...base,
+          reply: `Tabii efendim, ${this.formatUpsellQty(pending.quantity)} adet ${targetName} seçtiniz.${priceLine}${nextStep ? ' ' + nextStep : ''}`,
+        };
+      }
+      if (this.hasExplicitWeightUnit(folded)) {
+        await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
+        sessionState.unitClarificationPending = undefined;
+        return null;
+      }
+      if (this.hasPieceUnit(folded) || !/(kargo|fiyat|adres|odeme|dekont|havale|iban|iptal|siparis|sipariş|merhaba|tesekkur|teşekkür)/.test(folded)) {
+        return { ...base, reply: this.buildSapGramQuestion(rows, pending.quantity) };
+      }
+      await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
+      sessionState.unitClarificationPending = undefined;
+      return null;
+    }
+
+    if (input.incomingAttachment) return null;
+    const quantity = this.extractFirstNumber(folded);
+    if (!quantity) return null;
+    if (this.hasExplicitWeightUnit(folded) || /\bpaket\b/.test(folded)) return null;
+    const hasKangal = /\bkangal\b/.test(folded);
+    const hasAdetTane = /\b(adet|tane)\b/.test(folded);
+    const lastAssistant = [...input.messages].reverse().find((m) => m.role === 'assistant')?.content || '';
+    const sucukContext = folded.includes('sucuk') || foldTr(lastAssistant).includes('sucuk')
+      || (sessionState.products || []).some((p) => normalizeProductName(p.product_name).includes('sucuk'));
+    if (!hasKangal && !(hasAdetTane && sucukContext)) return null;
+
+    const rows = await this.productLookup.listActive(input.tenantId);
+    if (!sapSucukRows(rows).length) return null;
+    const pendingNext = { kind: 'kangal_vs_kg' as const, quantity, kangalHint: hasKangal };
+    await this.patchSessionState(sessionId, { unitClarificationPending: pendingNext });
+    sessionState.unitClarificationPending = pendingNext;
+    const options = formatSapGramOptions(rows);
+    return {
+      ...base,
+      reply: `Efendim, ${this.formatUpsellQty(quantity)} kg mı yoksa ${this.formatUpsellQty(quantity)} adet (sap) mı istiyorsunuz?${options ? ` Adet olarak ${options} seçeneklerimiz var.` : ''}`,
+    };
+  }
+
+  private async maybeHandleProductPriceList(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    const folded = foldTr(lastMessage);
+    if (!folded.includes('sucuk')) return null;
+    if (/(toptan|wholesale)/.test(folded)) return null;
+    const asksPrice = /(fiyat|ne\s*kadar|kac\s*para|kaç\s*para|kac\s*lira|kaç\s*lira|nedir|liste)/.test(folded);
+    const asksVarieties = /(cesitleriniz|çeşitleriniz|hangileri|neler)/.test(folded);
+    if (!asksPrice && !asksVarieties) return null;
+
+    const rows = await this.productLookup.listActive(input.tenantId);
+    if (!rows.length) return null;
+
+    const normalizedMessage = normalizeProductName(lastMessage);
+    const mentionsExactProduct = rows.some((row) => {
+      const name = normalizeProductName(row['product_name']);
+      return name.split(/\s+/).length >= 2 && (` ${normalizedMessage} `).includes(` ${name} `);
+    });
+    const hasSapWord = /\bsap\b/.test(folded);
+    const hasPieceWord = /\b(adet|tane|kangal|bag|bağ)\b/.test(folded);
+    const variantOnly = /\b(normal|kasap|klasik|acisiz|acili|parmak|dana|kuzu|ceviz|isot|bahar)\b/.test(folded);
+    if (variantOnly && !hasSapWord && !hasPieceWord) return null;
+    if (!hasSapWord && (this.hasExplicitWeightUnit(folded) || mentionsExactProduct)) return null;
+
+    const reply = (hasSapWord || (hasPieceWord && !mentionsExactProduct))
+      ? formatSapSucukPriceList(rows)
+      : formatKgSucukPriceList(rows);
+    if (!reply) return null;
+    return {
+      reply,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRICE_INFO',
+    };
+  }
+
   /**
    * Toptan fiyat bilgi talebini karşılar: miktarı toplar ve panele talep açar.
    * Telefon akışı etkilenmez.
@@ -2497,16 +2825,7 @@ export class AiBrainService {
         .eq('active', true)
         .is('deleted_at', null);
       if (error) return null;
-      hasSapProduct = ((data || []) as Array<Record<string, unknown>>).some((p) => {
-        const saleTypes = parseSaleTypes(p.sale_types);
-        const category = foldTr(String(p.category || ''));
-        const name = foldTr(String(p.product_name || ''));
-        const rules = foldTr(String(p.ai_rules || ''));
-        return saleTypes.includes('SAP')
-          || category.includes('sap sucuk')
-          || name.includes('sap')
-          || rules.includes('sap sucuk');
-      });
+      hasSapProduct = ((data || []) as Array<Record<string, unknown>>).some((p) => isSapProductRow(p));
     } catch {
       return null;
     }
@@ -2910,6 +3229,8 @@ export class AiBrainService {
     if ((input.channel !== 'instagram' && input.channel !== 'whatsapp') || !reply || confirmed) return reply;
     if (/(fiyat|ne\s*kadar|i\u00e7erik|icerik|saklama|saklan)/i.test(lastMessage)) return reply;
     if (sessionState.freeShippingUpsellSuggested || sessionState.orderTargetId) return reply;
+    if (!this.isCompleteCustomerName(sessionState.customerName)) return reply;
+    if (/(ad[ıi]n[ıi]z[ıi].*soyad[ıi]n[ıi]z[ıi]|ad[ıi]n[ıi]z[ıi]\s+ve\s+soyad[ıi]n[ıi]z[ıi]|soyad[ıi]n[ıi]z[ıi])/i.test(foldTr(reply))) return reply;
     if (!settings || settings.cargo_free_enabled !== true) return reply;
 
     const type = String(settings.cargo_free_type || 'amount');
@@ -3431,24 +3752,27 @@ export class AiBrainService {
       if (settings?.cargo_free_enabled !== true) return '';
       const type = String(settings.cargo_free_type || '');
       if (type === 'weight' && Number(settings.cargo_free_weight) > 0) {
-        return `${tl(settings.cargo_free_weight)} kg ve üzeri siparişlerde kargo ücretsiz.`;
+        return `${tl(settings.cargo_free_weight)} kg ve üzeri siparişlerde kargo ücretsiz oluyor`;
       }
       if (type === 'quantity' && Number(settings.cargo_free_quantity) > 0) {
-        return `${tl(settings.cargo_free_quantity)} adet ve üzeri siparişlerde kargo ücretsiz.`;
+        return `${tl(settings.cargo_free_quantity)} adet ve üzeri siparişlerde kargo ücretsiz oluyor`;
       }
       if (Number(settings.cargo_free_threshold) > 0) {
-        return `${tl(settings.cargo_free_threshold)} TL ve üzeri siparişlerde kargo ücretsiz.`;
+        return `${tl(settings.cargo_free_threshold)} TL ve üzeri siparişlerde kargo ücretsiz oluyor`;
       }
       return '';
     })();
+    const freeRuleSuffix = freeRule
+      ? ` ${freeRule}, ücretsiz kargo avantajlarından yararlanmanız için dilerseniz siparişinizi güncelleyebiliriz.`
+      : '';
 
     if (quote) {
       if (quote.free_shipping) return 'Kargonuz ücretsiz.';
-      return `Kargo ücreti ${tl(quote.shipping)} TL.${freeRule ? ` ${freeRule}` : ''}`;
+      return `Efendim kargo ücreti ${tl(quote.shipping)} TL.${freeRuleSuffix}`;
     }
     const defaultPrice = Number(settings?.cargo_default_price || 0);
     if (defaultPrice > 0) {
-      return `Kargo ücreti ${tl(defaultPrice)} TL.${freeRule ? ` ${freeRule}` : ''}`;
+      return `Efendim kargo ücreti ${tl(defaultPrice)} TL.${freeRuleSuffix}`;
     }
     return 'Kargo ücreti şu an sistemde tanımlı değil; sipariş sonrası bilgilendirilecek.';
   }

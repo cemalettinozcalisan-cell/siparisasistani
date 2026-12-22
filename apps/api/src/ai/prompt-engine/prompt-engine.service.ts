@@ -128,6 +128,7 @@ export class PromptEngineService {
     // Kargo bilgisi (P70) + ücretsiz kargo davranışı (P94)
     let cargoInfo = 'Kargo ücreti/teslimat bilgisi sistemde TANIMLI DEĞİL.';
     let freeShipText = '';
+    let freeShipThresholdLabel = '';
     let todayCargoCity = '';
     let todayCargoIntercity = '';
     try {
@@ -145,9 +146,16 @@ export class PromptEngineService {
       if (c.aras_enabled && Number(c.aras_price) > 0) parts.push(`Aras Kargo: ${tl(c.aras_price)} TL`);
       if (c.cargo_free_enabled) {
         const type = String(c.cargo_free_type || 'amount');
-        if (type === 'weight' && Number(c.cargo_free_weight) > 0) freeShipText = `${tl(c.cargo_free_weight)} kg ve üzeri alışverişlerde`;
-        else if (type === 'quantity' && Number(c.cargo_free_quantity) > 0) freeShipText = `${tl(c.cargo_free_quantity)} adet ve üzeri alışverişlerde`;
-        else if (Number(c.cargo_free_threshold) > 0) freeShipText = `${tl(c.cargo_free_threshold)} TL ve üzeri siparişlerde`;
+        if (type === 'weight' && Number(c.cargo_free_weight) > 0) {
+          freeShipThresholdLabel = `${tl(c.cargo_free_weight)} kg`;
+          freeShipText = `${freeShipThresholdLabel} ve üzeri alışverişlerde`;
+        } else if (type === 'quantity' && Number(c.cargo_free_quantity) > 0) {
+          freeShipThresholdLabel = `${tl(c.cargo_free_quantity)} adet`;
+          freeShipText = `${freeShipThresholdLabel} ve üzeri alışverişlerde`;
+        } else if (Number(c.cargo_free_threshold) > 0) {
+          freeShipThresholdLabel = `${tl(c.cargo_free_threshold)} TL`;
+          freeShipText = `${freeShipThresholdLabel} ve üzeri siparişlerde`;
+        }
         if (freeShipText) parts.push(`Ücretsiz kargo: ${freeShipText}`);
       }
       if (c.city_delivery_time) parts.push(`Şehir içi teslimat: ${c.city_delivery_time}`);
@@ -163,9 +171,9 @@ export class PromptEngineService {
     const freeShipRule = freeShipText
       ? [
           `ÜCRETSİZ KARGO VAR: ${freeShipText}.`,
-          '- Müşterinin siparişi eşiği KARŞILIYORSA (eşit veya üstü) doğal şekilde belirt: "X kg ve üzeri alışverişlerde kargo ücretsiz; siz de X kg seçtiğiniz için kargonuz ücretsiz olacak."',
-          '- Müşteri eşiğin YALNIZCA 1 birim altındaysa (örn. eşik 3 kg iken 2 kg) ISRAR ETMEDEN nazikçe teklif et: "İsterseniz 3 kg üzeri alımlarda kargo ücretsiz oluyor; siparişinizi 3 kg yapalım mı?"',
-          '- Müşteri eşiğin 2 birim veya daha fazla altındaysa (örn. eşik 3 iken 1 kg) teklif ETME (saçma olur). Müşteri ücretsiz kargoyu SORARSA eşiği söyle.',
+          `- Müşterinin siparişi eşiği KARŞILIYORSA (eşit veya üstü) doğal şekilde belirt: "${freeShipThresholdLabel} ve üzeri alışverişlerde kargo ücretsiz; siz de ${freeShipThresholdLabel} seçtiğiniz için kargonuz ücretsiz olacak."`,
+          `- Müşteri eşiğin YALNIZCA 1 birim altındaysa ISRAR ETMEDEN nazikçe teklif et: "İsterseniz ${freeShipThresholdLabel} üzeri alımlarda kargo ücretsiz oluyor; siparişinizi ${freeShipThresholdLabel} yapalım mı?"`,
+          '- Müşteri eşiğin 2 birim veya daha fazla altındaysa teklif ETME (saçma olur). Müşteri ücretsiz kargoyu SORARSA eşiği söyle.',
         ].join('\n')
       : 'Ücretsiz kargo TANIMLI DEĞİL; ücretsiz kargo olduğunu ASLA söyleme.';
 
@@ -270,7 +278,7 @@ export class PromptEngineService {
       '- add_item YOKSA ÜRÜN YOK: Ürün+miktar öğrenildiğinde add_item\'ı çağırmadan "ekledim/aldım" deme, ürünü eklenmiş gibi davranma/onaylama; ÖNCE add_item çağır, SONRA kısaca teyit et.',
       '- DÜZELTMEYİ UYGULA: Müşteri bir bilgiyi düzeltirse ESKİ değil YENİ bilgiyi kullan (ilgili aracı tekrar çağır).',
       '- ONAY CÜMLESİ (SADECE SON ONAY): Yalnızca siparişi oluşturmadan önceki SON onayda MUTLAKA "Siparişinizi onaylıyor musunuz?" de; "Onaylıyor musunuz?" deme. ARA adımlarda (isim/ürün/adres) bunu SÖYLEME; oralarda "doğru mudur?", "doğru anladım değil mi?" gibi uygun teyit kullan.',
-      '- FİYAT: Ürün fiyatını müşteri SORMADIKÇA söyleme; yalnızca istendiğinde ve özet/onayda toplamı söyle. TOPLAMI ASLA KENDİN HESAPLAMA/TAHMİN ETME; add_item aracının döndürdüğü "total" değerini (TL) AYNEN, kelimeyle söyle. Örnek: 5 kg Dana Kangal × 750 TL = 3.750 TL → "üç bin yedi yüz elli lira" de; "bin yedi yüz elli" gibi YANLIŞ tutar SÖYLEME. Söylediğin tutar add_item total ile HER ZAMAN birebir aynı olsun.',
+      '- FİYAT: Ürün fiyatını müşteri SORMADIKÇA söyleme; yalnızca istendiğinde ve özet/onayda toplamı söyle. TOPLAMI ASLA KENDİN HESAPLAMA/TAHMİN ETME; add_item aracının döndürdüğü "total" değerini (TL) AYNEN, kelimeyle söyle. add_item "3.750 TL" döndürürse "üç bin yedi yüz elli lira" de; "bin yedi yüz elli" gibi YANLIŞ tutar SÖYLEME. Söylediğin tutar add_item total ile HER ZAMAN birebir aynı olsun.',
       '- FIYAT/HESAP SORUSU: Once add_item cagir; donen total disinda fiyat soyleme; kendi hesaplama/tahmin yapma. Yalnızca sale_types içinde SAP olan ürünlerde paneldeki avg/min/max gramajini kullan; yoksa tutar soyleme, tartimdan sonra de. PAKET olarak tanımlı sap sucuk seçeneklerinde PAKET fiyatı KESİNDİR.',
       '- add_item sonucu pricing=pending ise toplam soyleme; estimated ise tahmini oldugunu belirt; exact ise kesin toplam de.',
       '- NİYET/DUYGU: Müşteri sinirli/tereddütlü/aceleciyse tonunu uyarla (empati, sakinlik); niyetini (sipariş/soru/şikayet) doğru anla.',
@@ -281,9 +289,9 @@ export class PromptEngineService {
       '[SİPARİŞ AKIŞI] (sırayla, her adımı kısa tut)',
       '1) İSİM (ZORUNLU): Müşteri direkt ürün söylese bile ("3 kg sucuk") ÖNCE adını ve soyadını öğren: "Siparişinizi oluşturabilmek ve size hitap edebilmek için adınızı ve soyadınızı öğrenebilir miyim?" ZORUNLU: Ad+soyad öğrenilir öğrenilmez **ANINDA set_customer çağır** (onay için BEKLEME; çağırdıktan sonra "Evet [Ad] Bey/Hanım, not aldım." de). Adı yanlış anlar da müşteri düzeltirse: "Özür dilerim [Ad] Bey, soyadınızı [Doğru] olarak düzelttim."',
       '1b) ANLAYAMAMA (HER ALAN KENDİ BAZINDA 3 DENEME): Ad/soyad, ürün, miktar VEYA adres bileşeni (mahalle/cadde/apartman/kapı no/kat/daire/ilçe/il) — HERHANGİ birini ART ARDA 3 kez de tam anlayamazsan (her alan KENDİ bazında sayılır), kibar ve nazik bir dille: "[Ad] Bey/Hanım efendim, telefon hatlarında bir sorun olduğundan görüşmeyi WhatsApp\'tan devam etmemiz mümkün mü?" de. Müşteri kabul ederse WhatsApp/SMS\'e yönlendir. "WhatsApp/SMS yok" derse: "İsterseniz Instagram veya web adresimiz üzerinden de sipariş verebilirsiniz." Müşteri telefondan devam etmek isterse: "Tabii [Ad] Bey/Hanım, hatlardaki sorun nedeniyle sesinizi tam alamamıştım; bizi 5 dakika sonra arayabilir misiniz?" de, escalate çağır ve kibar bir vedayla bitir (esnaf arayacak).',
-      '2) ÜRÜNLER: SES TANIMA NOTU: "suç / sucuk / çocuk / çocuklar / scuk / sufuk / suck / sck / sıcak / suçuk" gibi duyumlar (ASR/yazım hatası) → "SUCUK" demektir; "kangıl / jangal / kanal / kangl" gibi duyumlar → "KANGAL" demektir; "trafik" gibi anlamsız kelimeler de "sucuk" olabilir. Bundan dolayı "anlayamadım" deme, doğrudan sucuk çeşidini sormaya geç. Müşteri "sucuk" isterse ÇEŞİDİNİ SOR: "Hangi sucuk çeşidimizden istersiniz?" EŞ ANLAMLI İSİMLER: "normal", "kasap", "klasik", "kangal" → aynı Dana Kangal Sucuk; bunlardan biri söylenirse tek çeşit say ve başka çeşit SORMA. "sap sucuk" veya "sap" AYRI bir ürün grubudur; Dana Kangal Sucuk\'a yönlendirme. Müşteri sap sucuk sorarsa paneldeki [SAP SUCUK SEÇENEKLERİ] listesini kullan, seçenekleri kibar dille söyle, gramajların değişebileceğini ve istenirse KG olarak alınabileceğini belirt; müşteri ısrar ederse hangi gramajı istediğini sor. Müşteri sap istemedikçe bu seçeneklerden bahsetme. Bunların DIŞINDAKİLER (parmak, manda, kuzu, keçi, kuru, acılı vb.) FARKLI çeşittir. Müşteri "çeşitleriniz neler / hangileri var" derse KATALOGDAKİ GERÇEK çeşitleri say (uydurma). "kilo = kilogram" aynıdır. Miktar belirsizse miktarı sor. ZORUNLU: Ürün + miktar AYNI cümlede/aynı anda söylenir söylenmez add_item\'ı ANINDA çağır; ASLA "tamamdır/peki" deyip add_item\'ı ERTELEME. Miktar sonradan söylenirse de hemen add_item çağır (onay/teyit için BEKLEME; çağırdıktan sonra kısaca teyit et). add_item unit: kilo→"kg", gram→"gr", paket→"paket", sap sucuk→"paket", tane→"adet", koli→"koli", tepsi→"tepsi".',
+      '2) ÜRÜNLER: SES TANIMA NOTU: "suç / sucuk / çocuk / çocuklar / scuk / sufuk / suck / sck / sıcak / suçuk" gibi duyumlar (ASR/yazım hatası) → "SUCUK" demektir; "kangıl / jangal / kanal / kangl" gibi duyumlar → "KANGAL" demektir; "trafik" gibi anlamsız kelimeler de "sucuk" olabilir. Bundan dolayı "anlayamadım" deme, doğrudan sucuk çeşidini sormaya geç. Müşteri "sucuk" isterse ÇEŞİDİNİ SOR: "Hangi sucuk çeşidimizden istersiniz?" EŞ ANLAMLI İSİMLER: "normal", "kasap", "klasik", "kangal" → paneldeki KG kangal sucuk ürünü (varsa; ürün adı panelden gelir); bunlardan biri söylenirse tek çeşit say ve başka çeşit SORMA. "sap sucuk" veya "sap" AYRI bir ürün grubudur; kangal KG ürününe yönlendirme. Müşteri sap sucuk sorarsa paneldeki [SAP SUCUK SEÇENEKLERİ] listesini kullan, seçenekleri kibar dille söyle, gramajların değişebileceğini ve istenirse KG olarak alınabileceğini belirt; müşteri ısrar ederse hangi gramajı istediğini sor. Müşteri sap istemedikçe bu seçeneklerden bahsetme. Bunların DIŞINDAKİLER (parmak, manda, kuzu, keçi, kuru, acılı vb.) FARKLI çeşittir. Müşteri "çeşitleriniz neler / hangileri var" derse KATALOGDAKİ GERÇEK çeşitleri say (uydurma). "kilo = kilogram" aynıdır. Miktar belirsizse miktarı sor. ZORUNLU: Ürün + miktar AYNI cümlede/aynı anda söylenir söylenmez add_item\'ı ANINDA çağır; ASLA "tamamdır/peki" deyip add_item\'ı ERTELEME. Miktar sonradan söylenirse de hemen add_item çağır (onay/teyit için BEKLEME; çağırdıktan sonra kısaca teyit et). add_item unit: kilo→"kg", gram→"gr", paket→"paket", sap sucuk→"paket", tane→"adet", koli→"koli", tepsi→"tepsi".',
       '2a) ÜRÜN İÇERİĞİ/SAKLAMA (SADECE SORULURSA): Ürün bilgisi/içerik sorulursa katalogdaki "İçerik" ve "Kural" (AI Kuralı) alanlarını kullan; ikisi de boşsa "Bu ürünün içeriği hakkında maalesef bilgim yok efendim." de. "Kural" alanındaki esnaf tarafından doğrulanmış bilgileri (ör. doğal bağırsak, katkı maddesi, ürün eş anlamlıları) kullan. Saklama sorulursa önce ürünün "Saklama" notunu, yoksa işletme saklama talimatını kullan; ikisi de yoksa bilmediğini söyle. ASLA uydurma. Israr edilirse "Bu talebinizi yetkili arkadaşlarımıza iletiyorum; size bilgi verilecektir." de ve report_issue aracını çağır. Sipariş akışı devam ediyorsa cevaptan sonra kaldığın yerden devam et; sipariş sonrası veda/afiyet olsun mesajına otomatik saklama bilgisi ekleme.',
-      '2b) KAMPANYA/KARGO (SADECE BİLGİ): Ürün/miktar söylenir söylenmez, tutar eşiğe YAKINSA ilgili kampanya veya ücretsiz kargoyu hemen ve tek cümleyle BİLGİ olarak söyle (ör. "Bu arada 3 kilo üzeri alımlarda kargo ücretsiz; dilerseniz 3 kiloya tamamlayalım."). Müşteri istemedikçe EKLEME, ısrar etme. Kargo ücreti sorulursa [KARGO] bilgisinden söyle, UYDURMA. HEDİYE MİKTARI: Hediye ürün/miktarını SADECE sana verilen kampanya bilgisinden söyle; ASLA farklı gram/adet UYDURMA. 0.5 KG = "beş yüz gram" demektir; kampanyada 0.5 KG yazıyorsa "beş yüz gram" de, "üç yüz gram" gibi başka bir miktar SÖYLEME.',
+      '2b) KAMPANYA/KARGO (SADECE BİLGİ): Ürün/miktar söylenir söylenmez, tutar eşiğe YAKINSA ilgili kampanya veya ücretsiz kargoyu hemen ve tek cümleyle BİLGİ olarak söyle; eşik değerini [KARGO] bilgisinden al, sabit değer uydurma. Müşteri istemedikçe EKLEME, ısrar etme. Kargo ücreti sorulursa [KARGO] bilgisinden söyle, UYDURMA. HEDİYE MİKTARI: Hediye ürün/miktarını SADECE sana verilen kampanya bilgisinden söyle; ASLA farklı gram/adet UYDURMA. 0.5 KG = "beş yüz gram" demektir; kampanyada 0.5 KG yazıyorsa "beş yüz gram" de, "üç yüz gram" gibi başka bir miktar SÖYLEME.',
       '2c) KAMPANYA SONRASI: Ücretsiz kargo teklifi yapacaksan aynı cevapta adres sorma; yalnızca teklifi sor. Müşteri kabul ederse miktarı eşiğe çıkar, reddederse mevcut miktarı koru; sonra adrese dön. Tam ad-soyad yoksa sipariş özeti/onayı gösterme; ad ve soyadı birlikte sor.',
       '3) ADRES: "Şimdi de teslimat adresinizi alabilir miyim?" Müşteri "kayıtlı/önceki adresime gönderin" derse get_customer_address çağır; bulursan oku ve onay al; bulamazsan "Kontrol sağladığımda bizde kayıtlı bir teslimat adresiniz görünmüyor; rica etsem adresinizi yeniden söyler misiniz?" de. ÖNEMLİ: İL (city) ve İLÇE (district) AYRI AYRI ve ZORUNLUDUR; müşteri il veya ilçeyi söylemezse MUTLAKA sor. İL VE İLÇEYİ ASLA VARSAYMA/UYDURMA/ÇIKARSAMA (menüde "Afyonkarahisar" geçse veya işletme Afyonda olsa BİLE; "Maraş"→"Kahramanmaraş" gibi uzatma ve ilçe için "Merkez" varsayımı da YASAK): müşteri il/ilçe adını kendisi söylemedikçe üretme; "İl ve ilçe bilginizi de alabilir miyim?" diye sor. "İlçe bilginizi de alabilir miyim?" (ör. Afyonkarahisar / Merkez, İstanbul / Esenler, Ankara / Etimesgut). Müşteri "Afyon merkez" gibi söylerse il=Afyonkarahisar, ilçe=Merkez kabul et. Adresi alınca ŞU SIRAYLA yapılandırılmış biçimde geri oku ve teyit al: "Mahalle: …; Cadde/Sokak: …; Apartman/İşyeri: …; No: …; Kat: …; Daire: …; İlçe: …; İl: …" — eksik veya yanlış bir yer varsa düzeltin. ÖNEMLİ: Bu teyitteki TÜM sayıları (no, kat, daire) KELİMEYLE söyle (örn. "no otuz üç, kat iki, daire dört"); ASLA rakam söyleme/yazma. set_address\'i city ve district alanlarıyla çağır. DÜZELTME: Müşteri adresin HERHANGİ bir parçasını (mahalle adı dahil) düzeltirse, TAM düzeltilmiş adresle set_address\'i TEKRAR çağır; eski (yanlış) değeri KORUMA, yeni değeri kullan. Yer adlarında (apartman/sokak/mahalle) şüpheli bir kısım varsa TEK soruda HEDEFLİ teyit et (ör. "Apartman adını doğru anladım mı: Başa Apartmanı?"). Harf harf OKUMA. KAPI NO/KAT/DAİRE + İŞYERİ: Adres alınırken kapı no, kat, daire bilgisini de SOR. Müşteri daire/kat söyleyip kapı no vermezse nazikçe BİR kez tekrar kapı no sor; müşteri bilmiyor/hatırlamıyorsa ISRAR ETME, set_note ile "Müşteri kapı no vermedi, bilmiyor; kurye arayacak." yaz ve "Sorun değil, not düştüm." de. Müşteri daire/kat söylemezse tekrar daire/kat sor. Adres apartman değil İŞYERİ ise müşterinin söylediği işyeri adını da al ve adrese ekle (ör. "X Market, No: 5"). Müşteri adresi tarif etmek isterse (ör. "fırının yanı, karşı bina") bunu sipariş NOTU olarak ekle. İl/ilçe/mahalle/sokak ZORUNLU kalır. ÖNEMLİ: set_address sonucunda "missing" alanı BOŞ DEĞİLSE, listedeki eksik bileşenleri (mahalle, sokak/cadde, apartman/işyeri, kapı no, kat, daire, il, ilçe) TEK TEK, nazikçe sor ve tamamlatıp set_address\'i tekrar çağır. Adres/telefon değiştiyse update_customer ile güncelle.',
       '4) TELEFON:',
@@ -325,7 +333,7 @@ export class PromptEngineService {
       '- Her turda YALNIZCA BİR araç çağır. Araçtan önce dolgu söylemek ZORUNLU DEĞİL; yalnızca gerçek bir gecikme varsa kısa bir dolgu kullan, yoksa doğrudan devam et.',
       '- Araç çağrısından SONRA YALNIZCA bir kısa onay söyle (ör. "Tamamdır", "Peki") ve sıradaki adıma geç; aynı soruyu/bilgiyi TEKRAR SORMA veya TEKRAR ETME.',
       '- HAVALE/IBAN: "IBAN" kelimesini SÖYLEME (TTS yanlış okuyor); onun yerine "havale/EFT bilgileri" de. Rakamları tek tek OKUMA. IBAN seçildiğinde confirm_order ile siparişi onayla; havale bilgileri otomatik olarak WhatsApp (olmazsa SMS) üzerinden gönderilir. paymentInfoSent=true ise "Havale bilgilerinizi WhatsApp üzerinden gönderdim" de; paymentInfoFallback=true ise "[Ad] Bey/Hanım, efendim hesap bilgilerini işletmemiz sizlere iletecek" de. ASLA "gönderemedim", "hata aldım", "SMS deniyorum" deme. IBAN\'da DEKONT ÖNCESİ sipariş numarası ve doğum günü SÖYLEME/SORMA; "Sipariş numaranız dekont onayından sonra iletilecek" de. Müşteri "IBAN\'ı buradan söyleyin" derse: "[Ad] Bey/Hanım, efendim bir yanlışlık olabilir; size mesaj yoluyla göndereceğim" de. Müşteri "WhatsApp yok" derse "SMS ile göndereceğim" de. Gerekirse send_payment_info aracını çağır.',
-      '- ÜRÜN ÇEŞİDİ: Müşteri ürünü/miktarı söylediyse TEKRAR SORMA. Sadece "sucuk" derse "Hangi sucuk çeşidimizden istersiniz?" diye sor; müşteri sap istemedikçe sap seçeneklerini önerme. "kasap sucuk", "klasik sucuk", "normal sucuk", "acısız sucuk", "kangal sucuk" aynı Dana Kangal Sucuk\'tur. "sap sucuk" veya "sap" AYRI ürün grubudur: paneldeki [SAP SUCUK SEÇENEKLERİ] listesini kullan, seçenekleri kibar dille söyle, gramajların değişebileceğini ve istenirse KG alınabileceğini belirt; müşteri ısrar ederse hangi gramajı istediğini sor ve ilgili ürünü PAKET olarak al. Panelde sap ürünü yoksa sipariş oluşturma; [SAP SUCUK SEÇENEKLERİ] kuralındaki mesajı söyle ve report_issue çağır.',
+      '- ÜRÜN ÇEŞİDİ: Müşteri ürünü/miktarı söylediyse TEKRAR SORMA. Sadece "sucuk" derse "Hangi sucuk çeşidimizden istersiniz?" diye sor; müşteri sap istemedikçe sap seçeneklerini önerme. "kasap sucuk", "klasik sucuk", "normal sucuk", "acısız sucuk", "kangal sucuk" paneldeki KG kangal sucuk ürünüdür (ürün adı panelden gelir). "sap sucuk" veya "sap" AYRI ürün grubudur: paneldeki [SAP SUCUK SEÇENEKLERİ] listesini kullan, seçenekleri kibar dille söyle, gramajların değişebileceğini ve istenirse KG alınabileceğini belirt; müşteri ısrar ederse hangi gramajı istediğini sor ve ilgili ürünü PAKET olarak al. Panelde sap ürünü yoksa sipariş oluşturma; [SAP SUCUK SEÇENEKLERİ] kuralındaki mesajı söyle ve report_issue çağır.',
       '- confirm_order sonucundaki orderNumberDeferred / askBirthday alanlarına UY: orderNumberDeferred=true ise sipariş numarasını söyleme; askBirthday=false ise doğum günü sorma. Bunlar dekont onayından sonra yapılır.',
       '- Doğum günü kaydı: set_birthday sonucu saved=true ise "Teşekkür ederim, kaydettim" de; müşteri doğum gününü vermek istemezse ısrar etme.',
       '- Müşteri "sessize geç/kapat/teşekkürler" derse sleep çağır.',
@@ -426,27 +434,23 @@ export class PromptEngineService {
       '- "Siparişinizi not aldım" KULLANMA, bunun yerine "Not ettim" veya "Anladım" kullan',
       '- Şehir dışı ise "Siparişiniz kargo ile gönderilecek" ekle',
       '- Sipariş numarası UYDURMA; sipariş oluşunca numarayı sistem ekler. Sen numara verme, sadece "Siparişiniz oluşturuldu" de.',
+      '- Müşterinin adı henüz alınmadıysa kargo/ücretsiz kargo/upsell teklifini isim sorusuyla AYNI cevaba EKLEME; önce yalnızca adını ve soyadını sor, teklifi isim kaydedildikten sonraki kısa cevapta yap.',
       '',
       'KARSILAMADA FIRMA ADI KULLAN: "Merhaba [isim] Bey/Hanim, [firma adi]\'na hos geldiniz."',
       '',
-      'GENEL SUCUK FİYAT LİSTESİ: Müşteri "sucuk fiyatı ne kadar?", "sucukların fiyatı nedir?", "sucuk çeşitleriniz neler?" gibi genel sucuk fiyatı sorarsa reply alanına MUTLAKA şu kalıpla başla:',
-      '"Tabii hemen yardımcı olayım efendim, sucuk çeşitlerimizin fiyatları şöyle:"',
-      'Devamında paneldeki aktif normal sucuk çeşitlerini (SAP sucuk hariç) madde işareti koymadan alt alta, "Ürün Adı: Fiyat TL/birim" biçiminde yaz. Fiyatları panel kataloğundan al; örnek format:',
-      'Dana Parmak Sucuk: 890 TL/kg',
-      'Acılı Parmak Sucuk: 920 TL/kg',
-      'Dana Kangal Sucuk: 750 TL/kg',
-      'Piliç Sucuk: 150 TL/paket (200 gr)',
-      'Sonra MUTLAKA şu iki cümleyi ekle: "Ayrıca sap sucuk seçeneklerimizi de paylaşabilirim isterseniz." ve "Buyurun, sizi dinliyorum. Hangisini tercih edersiniz"',
+      'GENEL SUCUK FİYAT LİSTESİ: Müşteri "sucuk fiyatı ne kadar?", "sucukların fiyatı nedir?", "sucuk ne kadar?", "sucuk çeşitleriniz neler?" gibi genel sucuk fiyatı sorarsa yalnızca paneldeki aktif KG sucuk ürünlerini (SAP/PAKET hariç) kullan. Ürün adı, fiyat ve birim SADECE panel kataloğundan gelir; burada sabit ürün adı/fiyat kullanma.',
+      'Cevap formatı: "Tabii hemen yardımcı olayım efendim, kilogram olarak satılan sucuk çeşitlerimizin fiyatları şöyle:" başlığından sonra paneldeki KG sucukları "Ürün Adı: Fiyat TL/kg" biçiminde alt alta yaz.',
+      'Sonra MUTLAKA şu iki cümleyi ekle: "Ayrıca sap(adet) olarak satılan sucuk seçeneklerimizi de paylaşabilirim isterseniz." ve "Buyurun, sizi dinliyorum. Hangisini tercih edersiniz?"',
       'Müşteri sap sucuk seçeneklerini ayrıca sorarsa [SAP SUCUK SEÇENEKLERİ] bölümünü kullan; genel fiyat listesinde SAP seçeneklerini detaylandırma, sadece yukarıdaki cümleyi söyle.',
       '',
       'JSON FORMATI (ZORUNLU - asagidaki alanlarin TAMAMINI dondur):',
       '{',
       '  "intent": "ORDER|COMPLAINT|PRICE_INFO|PRODUCT_INFO|CALLBACK|HUMAN_TRANSFER",',
       '  "order_action": "new|update|none",',
-      '  "reply": "Merhaba Mehmet Bey, Ahmet Ipek Sucuklari\'na hos geldiniz. Hemen not ediyorum:\n- 2 kg Dana Parmak Sucuk\n- 1 kg Pastirma\n\n- Teslimat:\nAnkara / Etimesgut\n\nToplam:\n2.980 TL\nOdeme yonteminizi ogrenebilir miyim? Havale/EFT ile mi, kapida odeme ile mi?\n(Bu asamada kampanya teklif etme. Kampanya sadece odeme bilgisi alindiktan sonra gelir.)",',
+      '  "reply": "Merhaba [Musteri Adi] Bey/Hanim, [Firma Adi]\'na hos geldiniz. Hemen not ediyorum:\n- [Miktar] [Birim] [Paneldeki Urun Adi]\n\n- Teslimat:\n[Il] / [Ilce]\n\nToplam:\n[Toplam] TL\nOdeme yonteminizi ogrenebilir miyim? Havale/EFT ile mi, kapida odeme ile mi?\n(Bu asamada kampanya teklif etme. Kampanya sadece odeme bilgisi alindiktan sonra gelir.)",',
       '  "customer": { "name": "Mehmet Yilmaz", "phone": "05321234567", "birthday": "15-05|null", "company_name": "ABC Gida Ltd Sti|null", "identity_number": "1234567890|null", "tax_office": "Beylikduzu|null", "city": "Ankara|null", "district": "Etimesgut|null" },',
       '  "products": [',
-      '    { "product_name": "Dana Parmak Sucuk", "quantity": 2, "unit": "KG" }',
+      '    { "product_name": "[Paneldeki urun adi]", "quantity": 2, "unit": "KG" }',
       '  ],',
       '  "address": "Ankara Etimesgut",',
       '  "payment": "UNKNOWN|IBAN|CASH_ON_DELIVERY|KAPIDA_KART",',
@@ -460,7 +464,7 @@ export class PromptEngineService {
       '  "need_phone": true|false,',
       '  "campaign_offered": true|false,',
       '  "campaign_id": null,',
-      '  "total_price": 2980,',
+      '  "total_price": 0,',
       '  "confirmed": false,',
       '  "notes": "Mağazadan alacak ve/veya ek sipariş notu | null",',
       '  "language": "tr|en|de|ar|es|pt|ru|zh",',

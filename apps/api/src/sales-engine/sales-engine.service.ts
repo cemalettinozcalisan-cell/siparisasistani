@@ -158,7 +158,7 @@ export class SalesEngineService {
           continue;
         }
 
-        const name = await this.resolveCustomerName(tenantId, phone);
+        const name = await this.resolveCustomerName(tenantId, phone, sessionData);
         const prefix = name ? `${name}, ` : '';
         const body = stage === 1
           ? `${prefix}konuşmamız yarım kaldı. Kaldığımız yerden devam etmek ister misiniz?`
@@ -551,7 +551,13 @@ export class SalesEngineService {
     }
   }
 
-  private async resolveCustomerName(tenantId: string, phone: string): Promise<string | undefined> {
+  private async resolveCustomerName(
+    tenantId: string,
+    phone: string,
+    sessionData?: Record<string, unknown>,
+  ): Promise<string | undefined> {
+    const sessionName = String(sessionData?.customerName || '').trim();
+    if (sessionName) return sessionName;
     const variants = this.phoneVariants(phone);
     if (!variants.length) return undefined;
     try {
