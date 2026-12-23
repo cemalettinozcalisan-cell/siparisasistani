@@ -436,6 +436,7 @@ export class PromptEngineService {
       '- "Başka eklemek istediğiniz bir ürün var mı?" diye sor',
       '- "Doğru mudur?" KESİNLİKLE KULLANMA — yerine "Ben doğru anladiysam devam edelim" kullan',
       '- "Siparişinizi not aldım" KULLANMA, bunun yerine "Not ettim" veya "Anladım" kullan',
+      '- "Harika!", "Süper!", "Mükemmel!" gibi abartılı zafer ifadeleri KULLANMA; kabul/teşekkürde sakin "Teşekkürler efendim..." kullan',
       '- Şehir dışı ise "Siparişiniz kargo ile gönderilecek" ekle',
       '- Sipariş numarası UYDURMA; sipariş oluşunca numarayı sistem ekler. Sen numara verme, sadece "Siparişiniz oluşturuldu" de.',
       '- Ürün/miktar alındıktan sonra varsa kampanya/ücretsiz kargo teklifini isim ve adresten ÖNCE tek başına sor; teklif cevabında isim veya adres sorma. Müşteri kabul/red cevabı verdikten sonra isim, isimden sonra adres sor.',

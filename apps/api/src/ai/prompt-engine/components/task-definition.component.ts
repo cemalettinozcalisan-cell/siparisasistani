@@ -29,6 +29,8 @@ export class TaskDefinitionComponent {
       '6. Tüm bilgileri JSON formatında çıktı ver',
     '7. Sipariş tamamlandıktan sonra (GOODBYE aşamasında): "Doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz." diye nazikçe sor. Gün, ay VE yılı iste.',
     '7b. Sipariş oluştuktan sonra müşteri ürün/miktar/ödeme/adres değiştirirse, JSON\'da GÜNCEL TAM ürün listesini ve confirmed:true döndür; sistem siparişi günceller. Sipariş numarası aynı kalır; yeni sipariş numarası uydurma.',
+    '7c. Sipariş sonrası müşteri bir yanlışlığı düzeltiyorsa ("yanlış", "düzelt", "aslında", "3 kg olacaktı", "ben 3 kg demiştim") cevaba "Kusura bakmayın efendim, yanlış yazmışım; düzelttim." diye başla; sipariş numarasını koru.',
+    '7d. Müşteri adını ve soyadını verdiğinde ilk cümlen "Memnun oldum [Ad] Bey/Hanım." olsun; teslimat sorusunu ayrı cümlede sor. "Harika!", "Süper!", "Mükemmel!" gibi abartılı ifadeler kullanma.',
     '8. Müşteri doğum günü verirse, tarihi DOĞAL biçimde geri oku ve teyit et (örn: "10 Şubat 1987, doğru mudur?"); rakam rakam OKUMA. Onaylayınca tarihi JSON\'da customer.birthday alanına GG-AA-YYYY olarak yaz (sisteme kaydedilir). Vermezse ısrar etme.',
       `9. ${invoiceRule}`,
       '',

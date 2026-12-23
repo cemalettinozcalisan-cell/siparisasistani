@@ -28,7 +28,7 @@ import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './wh
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
 import { normalizeWebsiteUrl } from '../../common/website';
-import { customerSalutation } from '../../common/customer-salutation';
+import { customerSalutation, inferCustomerGender } from '../../common/customer-salutation';
 import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
 
 export interface BrainInput {
@@ -344,6 +344,7 @@ export class AiBrainService {
         }
       }
     }
+    const hadCompleteNameAtStart = this.isCompleteCustomerName(sessionState.customerName);
     const sessionOrderId = await this.getSessionOrderId(sessionId);
     const isWhatsApp = input.channel === 'whatsapp';
     // WhatsApp testinde yeni oturum ilk siparişa kadar taze sayılır; telefon davranışı korunur.
@@ -894,7 +895,9 @@ export class AiBrainService {
       : [];
 
     const previousProductFingerprint = this.productsFingerprint(sessionState.products || []);
-    const nameChanged = !!effectiveName && effectiveName !== String(sessionState.customerName || '').trim();
+    const previousCustomerName = String(sessionState.customerName || '').trim();
+    const nameChanged = !!effectiveName && effectiveName !== previousCustomerName;
+    const nameJustCompleted = !!effectiveName && this.isCompleteCustomerName(effectiveName) && !hadCompleteNameAtStart;
     const invalidNameCleared = !effectiveName && !!String(sessionState.customerName || '').trim();
     if (businessConfirmed || address || city || district || effectiveProducts.length || normalizedPayment || paymentRawForState || paymentGroupForState || nameChanged || invalidNameCleared || companyName || identityNumber || taxOffice || (input.channel === 'instagram' && effectivePhone)) {
       await this.patchSessionState(sessionId, {
@@ -926,6 +929,7 @@ export class AiBrainService {
       sessionState,
       sessionId,
       duplicateWarning,
+      nameJustCompleted,
     );
     if (savedAddressReply) return savedAddressReply;
 
@@ -992,8 +996,8 @@ export class AiBrainService {
         ? 'Teslimat i\u00e7in mahalle, sokak/cadde, il\u00e7e ve il bilgilerini yazabilir misiniz? Apartman/i\u015fyeri, kap\u0131 no, kat/daire varsa ekleyebilirsiniz.'
         : 'Teslimat adresinizi alabilir miyim? Mahalle, sokak, apartman/i\u015fyeri, kap\u0131 no, il\u00e7e ve il bilgilerini birlikte yazabilirsiniz.';
       parsed.reply = address
-        ? `\u00dcr\u00fcnleriniz not al\u0131nd\u0131. Sipari\u015fi olu\u015fturmadan \u00f6nce adresi tamamlayal\u0131m. ${gap}`
-        : addressPrompt;
+        ? `${nameJustCompleted ? `${this.memnunOldumLine(effectiveName)} ` : ''}\u00dcr\u00fcnleriniz not al\u0131nd\u0131. Sipari\u015fi olu\u015fturmadan \u00f6nce adresi tamamlayal\u0131m. ${gap}`
+        : `${nameJustCompleted ? `${this.memnunOldumLine(effectiveName)} ` : ''}${addressPrompt}`;
     }
 
     const instagramPhoneMissing =
@@ -1007,7 +1011,7 @@ export class AiBrainService {
       !effectivePhone;
     if (instagramPhoneMissing) {
       parsed.confirmed = false;
-      parsed.reply = 'Teslimat i\u00e7in telefon numaran\u0131z\u0131 alabilir miyim?';
+      parsed.reply = `${nameJustCompleted ? `${this.memnunOldumLine(effectiveName)} ` : ''}Teslimat i\u00e7in telefon numaran\u0131z\u0131 alabilir miyim?`;
     }
 
     // Ürün adı ve birim doğrulaması: katalogda net eşleşmeyen veya satış tipi
@@ -1298,8 +1302,11 @@ export class AiBrainService {
               updated.order_number || targetOrderNumber || '',
             );
             const updatedNumber = String(updated.order_number || targetOrderNumber || '').trim();
+            const correctionNotice = /(yanlis|duzelt|aslinda|demistim|olacakti|diyecegim|karistirdin|kusura)/i.test(foldTr(lastMessage))
+              ? 'Kusura bakmayın efendim, yanlış yazmışım; düzelttim. '
+              : '';
             const updatedReply = [
-              `Siparişiniz güncellendi.${updatedNumber ? ` Sipariş numaranız: #${updatedNumber}.` : ''}`,
+              `${correctionNotice}Siparişiniz güncellendi.${updatedNumber ? ` Sipariş numaranız: #${updatedNumber}.` : ''}`,
               updated.total_price > 0 ? `Yeni toplam: ${Number(updated.total_price).toLocaleString('tr-TR')} TL.` : '',
             ].filter(Boolean).join(' ');
             return {
@@ -2050,6 +2057,11 @@ export class AiBrainService {
     return out;
   }
 
+  private async shouldAskBirthday(tenantId: string, phone: string): Promise<boolean> {
+    if (String(process.env.TEST_FORCE_BIRTHDAY_ON_NEW_SESSION ?? '').toLowerCase() === 'true') return true;
+    return !(await this.hasKnownBirthday(tenantId, phone));
+  }
+
   private async hasKnownBirthday(tenantId: string, phone: string): Promise<boolean> {
     const digits = String(phone || '').replace(/\D/g, '');
     if (!digits) return false;
@@ -2350,7 +2362,7 @@ export class AiBrainService {
     } catch {
     }
     lines.push(`Toplam: ${total.toLocaleString('tr-TR')} TL`);
-    if (params.forceBirthday || !(await this.hasKnownBirthday(params.tenantId, params.phone))) {
+    if (params.forceBirthday || (await this.shouldAskBirthday(params.tenantId, params.phone))) {
       const hitap = `${customerSalutation(params.customerName)} `;
       lines.push('', `${hitap}doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.`);
     }
@@ -2449,13 +2461,14 @@ export class AiBrainService {
     state: BrainSessionState,
     sessionId: string,
     duplicateWarning?: string,
+    nameJustCompleted = false,
   ): Promise<BrainOutput | null> {
     if (input.channel === 'phone' || !products.length || address || !state.savedAddress || state.savedAddressRejected) return null;
     if (state.addressConfirmationPending || !this.isCompleteCustomerName(effectiveName)) return null;
     await this.patchSessionState(sessionId, { addressConfirmationPending: true });
     state.addressConfirmationPending = true;
     return {
-      reply: `Kayıtlı adresiniz: ${this.savedAddressText(state.savedAddress, state.savedCity)}.\nBu adres doğru mu?`,
+      reply: `${nameJustCompleted ? `${this.memnunOldumLine(effectiveName)} ` : ''}Kayıtlı adresiniz: ${this.savedAddressText(state.savedAddress, state.savedCity)}.\nBu adres doğru mu?`,
       confidence: 100,
       orderCreated: false,
       sessionId,
@@ -2503,6 +2516,16 @@ export class AiBrainService {
       return true;
     }
     return /\b(sucuk|pastirma|kavurma|peynir|kaymak|yumurta|pilic|dana|parmak|klasik|normal|acisiz|acili)\b/.test(folded);
+  }
+
+  private memnunOldumLine(name?: string): string {
+    const clean = String(name || '').trim();
+    if (!clean) return 'Memnun oldum efendim.';
+    const first = clean.split(/\s+/)[0];
+    const gender = inferCustomerGender(first);
+    if (gender === 'male') return `Memnun oldum ${first} Bey.`;
+    if (gender === 'female') return `Memnun oldum ${first} Han\u0131m.`;
+    return 'Memnun oldum efendim.';
   }
 
   private extractLeadingNameFromMessage(message: string): string | null {
@@ -3240,10 +3263,16 @@ export class AiBrainService {
   ): Promise<BrainOutput | null> {
     if (input.channel === 'phone' || !orderContextId) return null;
     const folded = foldTr(lastMessage).replace(/[.!?]+$/g, '').trim();
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const assistantFolded = foldTr(lastAssistant);
+    const alreadyClosed = /(rica\s*ederim|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak)/i.test(assistantFolded);
+    const alreadyAskedFollowUp = /(baska\s*bir\s*isteginiz\s*var\s*mi|baska\s*bir\s*iste[g\u011f]iniz\s*var\s*m[\u0131i])/i.test(assistantFolded);
     const negativeClose = /^(yok|hayir|gerek\s*yok|istemiyorum|baska\s*yok|baska\s*istemiyorum|tamam\s*yok)$/.test(folded);
     if (negativeClose) {
       return {
-        reply: 'Peki efendim, size iyi g\u00fcnler dilerim.',
+        reply: alreadyClosed ? '' : 'Peki efendim, size iyi g\u00fcnler dilerim.',
         confidence: 100,
         orderCreated: false,
         sessionId,
@@ -3255,12 +3284,22 @@ export class AiBrainService {
         sessionClosed: true,
       };
     }
-    if (!/^(tamam|tamamdir|peki|oldu|anladim|anladim|tesekkur|tesekkurler)$/.test(folded)) return null;
+    if (!/^(tamam|tamamdir|peki|oldu|anladim)$/.test(folded)) return null;
 
-    const lastAssistant = [...input.messages]
-      .reverse()
-      .find((m) => m.role === 'assistant')?.content || '';
-    const assistantFolded = foldTr(lastAssistant);
+    if (alreadyAskedFollowUp) {
+      return {
+        reply: alreadyClosed ? '' : 'Rica ederim, size iyi g\u00fcnler dilerim.',
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'CALLBACK',
+        sessionClosed: true,
+      };
+    }
     const asksForField = /(ad[i]?n[i]?z|adres|telefon|odeme|nakit|kredi\s*kart|havale|onayl[i]?yor|dogum|tarih|dekont|iban|hesap\s*bilgi)/i.test(assistantFolded);
     if (asksForField) return null;
 
@@ -3285,7 +3324,7 @@ export class AiBrainService {
   ): Promise<BrainOutput | null> {
     if (input.channel === 'phone') return null;
     const folded = foldTr(lastMessage);
-    const hasQuestion = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(folded);
+    const hasQuestion = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u0131|m\u00fc)\b/i.test(folded);
     const hasBirthdayInfo = /(do[g\u011f]um|birthday)/i.test(folded);
     const hasActionRequest = /(kargo|gonder|teslimat|paket|aciliyet|bugun|isterim|istiyorum|yapin|verin|kargola|siparis)/i.test(folded);
     const farewell = /(^|\s)(tesekkur|tesekkurler|sagol|sagolun|iyi\s*gunler|gorusuruz|hosca\s*kal|kendinize\s*iyi\s*bak|kolay\s*gelsin)\b/i.test(folded);
@@ -3335,7 +3374,28 @@ export class AiBrainService {
     if (otherCue && !paymentCue) return null;
     const compactAck = folded.replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
     const genericAck = /^(tamam|tamamdir|peki|olur)$/.test(compactAck);
-    if (paymentStatus === 'dekont_alindi' && genericAck) return null;
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const lastAssistantFolded = foldTr(lastAssistant);
+    if (paymentStatus === 'dekont_alindi' && genericAck) {
+      const askedBirthday = /(dogum\s*gununuzu|dogum\s*tarihinizi|dogum\s*gununuzde)/i.test(lastAssistantFolded);
+      if (askedBirthday) return null;
+      if (/(dekontunuzu aldim|dekontunuz alindi|siparis numaraniz)/i.test(lastAssistantFolded)) {
+        return {
+          reply: 'Peki efendim, ba\u015fka bir iste\u011finiz var m\u0131?',
+          confidence: 100,
+          orderCreated: false,
+          sessionId,
+          needsHuman: false,
+          maintenanceMode: false,
+          afterHours: false,
+          duplicateWarning,
+          intent: 'CALLBACK',
+        };
+      }
+      return null;
+    }
     const pendingAck = /(birazdan|biraz\s*sonra|gonderince|gönderince|gonderecegim|göndereceğim|gondereyim|göndereyim|atacagim|atacağım|atarim|atarım|atayim|atayım|odeyince|ödeyince|yazarim|yazarım|bilgi\s*veririm|dekont|havale|eft|iban|gonderdim|gönderdim|tamam|tamamdir|tamamdır|olur|peki)/i.test(folded);
     if (!pendingAck) return null;
 
@@ -3548,11 +3608,11 @@ export class AiBrainService {
 
     const orderNumber = String(order.order_number || '').trim();
     const birthdayPhone = (sessionState.phone || input.phone || '').trim();
-    const knownBirthday = birthdayPhone
-      ? await this.hasKnownBirthday(input.tenantId, birthdayPhone).catch(() => false)
-      : false;
+    const askBirthday = birthdayPhone
+      ? await this.shouldAskBirthday(input.tenantId, birthdayPhone).catch(() => true)
+      : true;
     const parts = [orderNumber ? `Dekontunuz alındı, teşekkür ederiz. Sipariş numaranız: #${orderNumber}.` : 'Dekontunuz alındı, teşekkür ederiz.'];
-    if (!knownBirthday) {
+    if (askBirthday) {
       parts.push('Efendim doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.');
     }
     return {
@@ -3583,24 +3643,34 @@ export class AiBrainService {
       .reverse()
       .find((m) => m.role === 'assistant')?.content || '';
     const assistantFolded = foldTr(lastAssistant);
-    const stillOffering = /tamamla|kargo[^.!?\n]{0,30}ucretsiz|ucretsiz[^.!?\n]{0,30}kargo/.test(assistantFolded);
-    if (!stillOffering) {
-      await this.patchSessionState(sessionId, { upsellPending: undefined });
-      sessionState.upsellPending = undefined;
-      return null;
-    }
+    const stillOffering = /tamamla|kargo[^.!?\n]{0,45}(ucretsiz|bedava)|(ucretsiz|bedava)[^.!?\n]{0,45}kargo|yapalim|ekleyelim/.test(assistantFolded);
+    const assistantAsksOtherStep = /(adiniz|soyadiniz|adres|telefon|odeme|dogum|onayl|dekont|hesap bilgi)/.test(assistantFolded);
 
-    const compact = foldTr(lastMessage).replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const foldedMessage = foldTr(lastMessage);
+    const compact = foldedMessage.replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
     const qtyPattern = (value: number) => new RegExp(`(^|[^0-9])${String(value).replace('.', '[.,]')}([^0-9]|$)`);
     const mentionsTargetQty = qtyPattern(pending.targetQty).test(compact);
     const mentionsOnlyCurrentQty = qtyPattern(pending.currentQty).test(compact) && !mentionsTargetQty;
     const negative = /(hayir|yok|gerek yok|istemiyorum|vazgec|bosver|olmaz|degil|kalsin|kalsın)/.test(compact)
       || (mentionsOnlyCurrentQty && /(olsun|yeter|kalsin|kalsın|devam)/.test(compact));
     const wordCount = compact ? compact.split(/\s+/).length : 0;
-    const affirmative = !negative && !/[?]/.test(lastMessage) && wordCount > 0 && wordCount <= 5 &&
-      (/(evet|tamam|olur|kabul|peki|oldu|isterim|yapalim|yapalım|ekle|olsun|tamamla)/.test(compact)
+    const sideQuestion = /\?|(ne\s*zaman|nasil|ne\s*kadar|nerede|hangi|kargo|fiyat|ucret|bedel|teslimat|sure|takip|miyim|misin|musun|muyum)|\b(mi|mu|m\u0131|m\u00fc)\b/i.test(foldedMessage);
+    const affirmative = !negative && !sideQuestion && wordCount > 0 && wordCount <= 5 &&
+      (/(evet|tamam|olur|kabul|peki|oldu|isterim|yapalim|ekleyelim|ekle|olsun|tamamla)/.test(compact)
         || (mentionsTargetQty && /(kg|kilo|adet|tane|sap|paket)/.test(compact)));
 
+    if (!stillOffering && assistantAsksOtherStep) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined });
+      sessionState.upsellPending = undefined;
+      return null;
+    }
+    if (!negative && (sideQuestion || (!affirmative && !stillOffering))) {
+      if (!sideQuestion) {
+        await this.patchSessionState(sessionId, { upsellPending: undefined });
+        sessionState.upsellPending = undefined;
+      }
+      return null;
+    }
     if (!affirmative && !negative) {
       await this.patchSessionState(sessionId, { upsellPending: undefined });
       sessionState.upsellPending = undefined;
@@ -3669,7 +3739,7 @@ export class AiBrainService {
       ? `${this.formatUpsellQty(pending.targetQty)} ${unit}'a tamamladım`
       : `${this.formatUpsellQty(pending.targetQty)} ${unit} yaptım`;
     return {
-      reply: `Harika, ${pending.productName} miktarını ${completedText}.${quoteLine}${nextStep ? ' ' + nextStep : ''}`,
+      reply: `Teşekkürler efendim, ${pending.productName} miktarını ${completedText}.${quoteLine}${nextStep ? ' ' + nextStep : ''}`,
       confidence: 100,
       orderCreated: false,
       sessionId,
@@ -3846,11 +3916,11 @@ export class AiBrainService {
     const durationWords = /(sure|zaman|gun|saat)/.test(folded);
     const feeQuestion = !durationWords &&
       /(kargo|gonderi|teslimat)[^.!?\n]*(ucret|fiyat|bedel|ne\s*kadar|kac\s*para|dahil|ucretsiz|bedava)/.test(folded);
-    const timingQuestion =
-      /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|(kargo|gonderi|teslim|gonder)[^.!?\n]*(bugun|bug\u00fcn|yarin|yar\u0131n|cikar|c\u0131kar|verilir)|(bugun|bug\u00fcn|yarin|yar\u0131n)[^.!?\n]*(kargo|gonderi|teslim|gonder)|takip|kargom\s*nerede)/.test(folded);
-    if (!feeQuestion && !timingQuestion) return null;
     const todayCargoQuestion =
       /(bugun|bug\u00fcn)[^.!?\n]*(kargo|gonderi|gonder|teslim|kargoya|cikar|c\u0131kar|verilir)|(kargo|gonderi|gonder|teslim|kargoya)[^.!?\n]*(bugun|bug\u00fcn|cikar|c\u0131kar|verilir)/.test(folded);
+    const timingQuestion = todayCargoQuestion ||
+      /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|(kargo|gonderi|teslim|gonder)[^.!?\n]*(bugun|bug\u00fcn|yarin|yar\u0131n|cikar|c\u0131kar|verilir)|(bugun|bug\u00fcn|yarin|yar\u0131n)[^.!?\n]*(kargo|gonderi|teslim|gonder)|takip|kargom\s*nerede)/.test(folded);
+    if (!feeQuestion && !timingQuestion) return null;
 
     const paymentClarification = await this.persistTextPaymentForSideQuestion(
       input,
@@ -4181,6 +4251,7 @@ export class AiBrainService {
       .find((m) => m.role === 'assistant')?.content || '';
     const assistantFolded = foldTr(lastAssistant);
     const folded = foldTr(lastMessage);
+    const sideQuestionOrRequest = /\?|(ne\s*zaman|nasil|ne\s*kadar|nerede|hangi|kargo|gonder|teslimat|bugun|yarin|siparis|iptal|takip|miyim|misin|musun|muyum)|\b(mi|mu|m\u0131|m\u00fc)\b/i.test(folded);
     const birthdayPhone = (await this.getSessionState(sessionId)).phone || input.phone;
 
     const findBirthday = (text: string): string | null => {
@@ -4245,14 +4316,14 @@ export class AiBrainService {
 
     // Doğum günü teşekküründen sonraki "Tamam/teşekkürler" mesajına sipariş
     // numarası ekleme.
-    if (birthdayThanks && affirmative) {
+    if (birthdayThanks && affirmative && !sideQuestionOrRequest) {
       return {
         ...discountReply,
         reply: 'Rica ederim, size iyi g\u00fcnler dilerim.',
       };
     }
 
-    if (birthdayThanks && /(tesekkur|iyi g[u\u00fc]nler|gorusuruz|hosca kal)/i.test(folded)) {
+    if (birthdayThanks && /(tesekkur|iyi g[u\u00fc]nler|gorusuruz|hosca kal)/i.test(folded) && !sideQuestionOrRequest) {
       return {
         ...discountReply,
         reply: 'Rica ederim, size iyi g\u00fcnler dilerim.',
@@ -4400,19 +4471,30 @@ export class AiBrainService {
     this.logger.log(
       `Dekont ${hasAttachment ? 'attachment' : 'claim'} handled for order ${order.id} (${input.channel})`,
     );
-    if (hasAttachment) {
-      await this.patchSessionState(sessionId, {
-        postDekontInfoPending: true,
-        postDekontInfoOrderId: order.id,
-      });
-    }
     const name = String(order.customer_name || '').trim();
-    const reply = hasAttachment
-      ? [
-          `Dekontunuzu aldım${name ? ', sayın ' + name : ''}.`,
-          'Ödemeniz kontrol edildikten sonra siparişiniz onaylanıp hazırlanacak; kargoya verildiğinde takip bilgisini paylaşacağız.',
-        ].join(' ')
-      : 'Teşekkürler efendim, dekont görselinizi bekliyorum.';
+    let reply: string;
+    if (hasAttachment) {
+      const orderNumber = String(order.order_number || '').trim();
+      const birthdayPhone = (await this.getSessionState(sessionId)).phone || input.phone || '';
+      const askBirthday = birthdayPhone
+        ? await this.shouldAskBirthday(input.tenantId, String(birthdayPhone)).catch(() => true)
+        : true;
+      const parts = [
+        `Dekontunuzu aldım${name ? ', sayın ' + name : ''}.`,
+        orderNumber ? `Sipariş numaranız: #${orderNumber}.` : '',
+        'Ödemeniz kontrol edildikten sonra siparişiniz onaylanıp hazırlanacak; kargoya verildiğinde takip bilgisini paylaşacağız.',
+      ];
+      if (askBirthday) {
+        parts.push('Efendim doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.');
+      }
+      reply = parts.filter(Boolean).join(' ');
+      await this.patchSessionState(sessionId, {
+        postDekontInfoPending: undefined,
+        postDekontInfoOrderId: undefined,
+      });
+    } else {
+      reply = 'Teşekkürler efendim, dekont görselinizi bekliyorum.';
+    }
 
     // Bu tur AI çağrısı yapmadan döndüğü için audit'e elle yazılır; böylece yapısal
     // geçmiş ve panel/replay ilgili turu görür.

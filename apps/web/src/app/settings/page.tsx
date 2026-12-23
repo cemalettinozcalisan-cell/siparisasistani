@@ -1348,9 +1348,6 @@ export default function SettingsPage() {
                   </select>
                 </div>
 
-                <Row label="Kurumsal Müşteri Zorunlu Alanları" desc="Şirket siparişlerinde Vergi No, Vergi Dairesi ve Unvan zorunlu olarak toplanır">
-                  <Toggle enabled={!!settings?.invoice_company_required} onChange={(v) => saveAndKeep('invoice_company_required', v)} />
-                </Row>
               </div>
             </div>
           )}
