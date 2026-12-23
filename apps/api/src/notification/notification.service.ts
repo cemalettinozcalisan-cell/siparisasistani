@@ -24,6 +24,7 @@ export class NotificationService implements OnModuleInit {
       SystemEvents.ORDER_CANCEL_REQUESTED,
       SystemEvents.CALLBACK_REQUIRED,
       SystemEvents.HUMAN_REQUIRED,
+      SystemEvents.PAYMENT_INFO_ESCALATED,
     ];
 
     orderEvents.forEach((eventType) => {

@@ -45,6 +45,7 @@ export class NotificationEngineService implements OnModuleInit {
       SystemEvents.ORDER_CANCEL_REQUESTED,
       SystemEvents.COMPLAINT_CREATED,
       SystemEvents.REQUEST_CREATED,
+      SystemEvents.PAYMENT_INFO_ESCALATED,
       SystemEvents.SUBSCRIPTION_THRESHOLD,
       SystemEvents.SYSTEM_HEALTH_FAILED,
     ]) {

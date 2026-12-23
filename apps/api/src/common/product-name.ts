@@ -84,6 +84,7 @@ export function normalizeProductUnit(raw: unknown): string {
     sapi: 'SAP',
     bag: 'SAP',
     demet: 'SAP',
+    kangal: 'SAP',
     palet: 'PALET',
   };
   return map[key] || key.toUpperCase();

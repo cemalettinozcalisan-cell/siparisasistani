@@ -588,6 +588,18 @@ export class AiBrainService {
     );
     if (priceListReply) return priceListReply;
 
+    const paymentInfoRequestReply = await this.maybeHandlePaymentInfoRequest(
+      input,
+      lastMessage,
+      sessionId,
+      orderContextId,
+      duplicateWarning,
+    );
+    if (paymentInfoRequestReply) return paymentInfoRequestReply;
+
+    const birthdayReply = await this.maybeHandleBirthdayFollowUp(input, lastMessage, sessionId, duplicateWarning);
+    if (birthdayReply) return birthdayReply;
+
     const discountReply = await this.maybeHandleInstagramDiscountQuestion(input, lastMessage, sessionId);
     if (discountReply) return discountReply;
 
@@ -605,9 +617,6 @@ export class AiBrainService {
 
     const paymentFeeReply = await this.maybeHandlePaymentFeeQuestion(input, lastMessage, sessionId, duplicateWarning);
     if (paymentFeeReply) return paymentFeeReply;
-
-    const birthdayReply = await this.maybeHandleBirthdayFollowUp(input, lastMessage, sessionId, duplicateWarning);
-    if (birthdayReply) return birthdayReply;
 
     // Step 5: Prompt
     const tenantName = await this.getTenantName(input.tenantId);
@@ -773,9 +782,13 @@ export class AiBrainService {
     const taxOffice = String(
       rawCustomer.tax_office || rawCustomer.taxOffice || sessionState.taxOffice || '',
     ).trim();
-    const effectiveProducts = ((parsed.products && parsed.products.length > 0)
-      ? parsed.products
-      : (sessionState.products || []))
+    const sessionProducts = (sessionState.products || []).filter(
+      (p) => p && typeof p === 'object' && Boolean((p as { product_name?: unknown }).product_name),
+    );
+    const parsedProducts = parsed.products || [];
+    const allowParsedProducts = parsedProducts.length > 0
+      && (sessionProducts.length === 0 || this.messageMayChangeProducts(lastMessage));
+    const effectiveProducts = (allowParsedProducts ? parsedProducts : sessionProducts)
       .map((p) => ({
         product_name: String(p.product_name || ''),
         quantity: Number(p.quantity) || 0,
@@ -1004,7 +1017,7 @@ export class AiBrainService {
       let blockReply = '';
       for (const p of parsed.products) {
         const rawName = String(p.product_name || '').trim();
-        const unit = normalizeProductUnit(p.unit);
+        let unit = normalizeProductUnit(p.unit);
         const resolved = rawName ? await this.productLookup.findByName(input.tenantId, rawName) : null;
         if (!resolved) {
           productBlocked = true;
@@ -1024,6 +1037,9 @@ export class AiBrainService {
         }
         const canonical = String(resolved.product_name || rawName).trim();
         const saleTypes = parseSaleTypes(resolved.sale_types);
+        if (saleTypes.includes('PAKET') && ['ADET', 'TANE', 'SAP', 'KANGAL', 'BAG'].includes(unit)) {
+          unit = 'PAKET';
+        }
         if (saleTypes.length && !saleTypes.includes(unit)) {
           productBlocked = true;
           blockReply = `"${canonical}" için ${unit} satış tipi tanımlı değil. Kullanılabilir birim(ler): ${saleTypes.join(', ')}. Hangi birimden istersiniz?`;
@@ -2234,7 +2250,7 @@ export class AiBrainService {
       .replace(/[ \t]{2,}/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
-    return cleaned || text;
+    return cleaned || 'Peki efendim, başka bir isteğiniz var mı?';
   }
 
   private stripPricingSummary(reply: string | undefined): string {
@@ -2470,6 +2486,23 @@ export class AiBrainService {
     if (!candidate || !this.isCompleteCustomerName(candidate)) return;
     await this.patchSessionState(sessionId, { customerName: candidate });
     sessionState.customerName = candidate;
+  }
+
+  /**
+   * Müşteri mesajı gerçekten ürün/miktar değişikliği içeriyor mu?
+   * İsim, adres, ödeme, doğum günü veya yan soru turlarında LLM'in geçmişten
+   * tekrar ettiği ürün listesi oturumdaki güncel ürünleri ezmemeli.
+   */
+  private messageMayChangeProducts(message: string): boolean {
+    const folded = foldTr(message);
+    if (!folded) return false;
+    if (/\b(kg|kilo|kilogram|gram|gr|adet|tane|paket|sap|bag|kangal|koli|tepsi|palet)\b/.test(folded)) {
+      return true;
+    }
+    if (/(ekle|ekleyelim|ilave|azalt|cikar|cikaralim|artir|arttir|guncelle|degistir)/.test(folded)) {
+      return true;
+    }
+    return /\b(sucuk|pastirma|kavurma|peynir|kaymak|yumurta|pilic|dana|parmak|klasik|normal|acisiz|acili)\b/.test(folded);
   }
 
   private extractLeadingNameFromMessage(message: string): string | null {
@@ -2724,6 +2757,101 @@ export class AiBrainService {
       afterHours: false,
       duplicateWarning,
       intent: 'PRICE_INFO',
+    };
+  }
+
+  /** Müşteri WhatsApp/SMS yönlendirmesinden sonra sipariş özeti + IBAN bilgisini sorarsa determinant cevap. */
+  private async maybeHandlePaymentInfoRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    orderContextId?: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone' || input.channel === 'sms') return null;
+    const folded = foldTr(lastMessage);
+    const asksInfo = /(siparis[^.!?\n]*(ozet|bilgi)|ozet[^.!?\n]*siparis|havale[^.!?\n]*(bilgi|gonder|alabilir|nasil|nerede)|hesap\s*bilgi|iban|nasil\s*ode|odeme\s*bilgi)/.test(folded);
+    if (!asksInfo) return null;
+    if (/(yaptim|odedim|gonderdim|attim|dekont)/.test(folded) && !/(ozet|bilgi|alabilir|nasil)/.test(folded)) return null;
+
+    let orderId = orderContextId || (await this.getSessionOrderId(sessionId));
+    if (!orderId) {
+      const state = await this.getSessionState(sessionId);
+      orderId = String(state.orderTargetId || '').trim();
+    }
+    if (!orderId && input.phone) {
+      try {
+        const pending = await this.orderEngine.findAwaitingDekontOrders(input.tenantId, input.phone);
+        if (pending.length === 1) orderId = String(pending[0].id);
+      } catch { /* yoksay */ }
+    }
+    if (!orderId) return null;
+
+    const { data: orderRow } = await this.supabase.db
+      .from('orders')
+      .select('id, order_number, total_price, payment_method, customer_name, customer_address, customer_city, customer_district')
+      .eq('id', orderId)
+      .maybeSingle();
+    const order = orderRow as Record<string, unknown> | null;
+    if (!order) return null;
+    if (String(order.payment_method || '').toLowerCase() !== 'iban') return null;
+    const { data: itemRows } = await this.supabase.db
+      .from('order_items')
+      .select('product_name, quantity, unit')
+      .eq('order_id', orderId);
+    const items = ((itemRows || []) as Record<string, unknown>[]).map((it) => ({
+      product_name: String(it.product_name || ''),
+      quantity: Number(it.quantity || 0),
+      unit: String(it.unit || 'KG'),
+    }));
+    const [{ data: tenant }, { data: settings }] = await Promise.all([
+      this.supabase.db.from('tenants').select('company_name, iban').eq('id', input.tenantId).maybeSingle(),
+      this.supabase.db.from('tenant_settings').select('bank_name, recipient_name, iban_number').eq('tenant_id', input.tenantId).maybeSingle(),
+    ]);
+    const tenantName = String((tenant as any)?.company_name || '').trim();
+    const iban = String((settings as any)?.iban_number || (tenant as any)?.iban || '').trim();
+    const bankName = String((settings as any)?.bank_name || '').trim();
+    const accountHolder = String((settings as any)?.recipient_name || tenantName || '').trim();
+    let cargoLine = '';
+    try {
+      const quote = await this.pricing.quote(input.tenantId, items);
+      if (quote.items.length) {
+        cargoLine = quote.free_shipping
+          ? 'Kargo: Ücretsiz'
+          : quote.shipping > 0 ? `Kargo: ${quote.shipping.toLocaleString('tr-TR')} TL` : 'Kargo: Ücretsiz';
+      }
+    } catch { /* yoksay */ }
+    const itemsText = items.map((p) => `${p.quantity} ${p.unit.toLowerCase()} ${p.product_name}`).join(', ');
+    const orderNumber = String(order.order_number || '').trim();
+    const address = formatAddressWithLocation(
+      String(order.customer_address || ''),
+      String(order.customer_district || ''),
+      String(order.customer_city || ''),
+    );
+    const reply = [
+      `Sipariş No: #${orderNumber}`,
+      `Alıcı: ${String(order.customer_name || '') || '-'}`,
+      `Ürünler: ${itemsText || '-'}`,
+      `Toplam: ${Number(order.total_price || 0).toLocaleString('tr-TR')} TL`,
+      cargoLine,
+      'Ödeme: Havale/EFT',
+      bankName ? `Banka: ${bankName}` : '',
+      accountHolder ? `Hesap Sahibi: ${accountHolder}` : '',
+      iban ? `IBAN: ${iban}` : '',
+      `Açıklama: #${orderNumber}`,
+      address ? `Teslimat: ${address}` : '',
+      'Dekontu bu sohbete yanıt olarak gönderin; ödeme onaylandığında siparişiniz hazırlanacak.',
+    ].filter(Boolean).join('\n');
+    return {
+      reply,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
     };
   }
 
@@ -3133,9 +3261,8 @@ export class AiBrainService {
       .reverse()
       .find((m) => m.role === 'assistant')?.content || '';
     const assistantFolded = foldTr(lastAssistant);
-    const asksForField = /(ad[i]?n[i]?z|adres|telefon|odeme|nakit|kredi\s*kart|havale|onayl[i]?yor|dogum|tarih)/i.test(assistantFolded);
-    const mentionsCargo = /(kargo|teslimat|gonderi|gonder|bugun)/i.test(assistantFolded);
-    if (!mentionsCargo || asksForField) return null;
+    const asksForField = /(ad[i]?n[i]?z|adres|telefon|odeme|nakit|kredi\s*kart|havale|onayl[i]?yor|dogum|tarih|dekont|iban|hesap\s*bilgi)/i.test(assistantFolded);
+    if (asksForField) return null;
 
     return {
       reply: 'Peki efendim, ba\u015fka bir iste\u011finiz var m\u0131?',
@@ -3268,6 +3395,14 @@ export class AiBrainService {
     const products = this.normalizeUpsellProducts(params.products);
     if (!products.length) return null;
 
+    const productWeights = new Map<string, number>();
+    try {
+      const activeRows = await this.productLookup.listActive(input.tenantId);
+      for (const row of activeRows) {
+        productWeights.set(normalizeProductName(row['product_name']), productGram(row));
+      }
+    } catch { /* ağırlık bilgisi yoksa yalnızca KG/GR teklifi yapılır */ }
+
     let quote: OrderPricingQuote;
     try {
       quote = await this.pricing.quote(
@@ -3286,7 +3421,7 @@ export class AiBrainService {
     const current = type === 'weight' ? quote.total_weight_kg : quote.total_quantity;
     if (!(current > 0) || current >= threshold || threshold - current > 1) return null;
 
-    const candidate = this.buildUpsellCandidate(products, current, threshold, type);
+    const candidate = this.buildUpsellCandidate(products, current, threshold, type, productWeights);
     if (!candidate) return null;
 
     const thresholdText = `${threshold.toLocaleString('tr-TR')} ${type === 'weight' ? 'kg' : 'adet'}`;
@@ -3295,7 +3430,12 @@ export class AiBrainService {
       .join(', ');
     const subtotal = Number(quote.subtotal || quote.total || 0);
     const priceText = subtotal > 0 ? ` Ürün bedeli: ${subtotal.toLocaleString('tr-TR')} TL.` : '';
-    const offer = `Tabii efendim, ${summary} not aldım.${priceText} İsterseniz ${candidate.productName} miktarını ${thresholdText} yapalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor. ${thresholdText} yapalım mı?`;
+    const candidateUnit = normalizeProductUnit(candidate.unit);
+    const isPieceUnit = ['PAKET', 'ADET', 'TANE', 'SAP', 'KOLI', 'TEPSI', 'PALET'].includes(candidateUnit);
+    const extraQty = Math.max(1, Math.round((candidate.targetQty - candidate.currentQty) * 1000) / 1000);
+    const offer = isPieceUnit
+      ? `Tabii efendim, ${summary} not aldım.${priceText} İsterseniz ${this.formatUpsellQty(extraQty)} adet daha ekleyelim; ${this.formatUpsellQty(candidate.targetQty)} adet ${candidate.productName} ile ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor. ${this.formatUpsellQty(candidate.targetQty)} adet yapalım mı?`
+      : `Tabii efendim, ${summary} not aldım.${priceText} İsterseniz ${candidate.productName} miktarını ${thresholdText} yapalım; ${thresholdText} ve üzeri siparişlerde kargo ücretsiz oluyor. ${thresholdText} yapalım mı?`;
 
     await this.patchSessionState(sessionId, {
       freeShippingUpsellSuggested: true,
@@ -3311,19 +3451,35 @@ export class AiBrainService {
     current: number,
     threshold: number,
     type: string,
+    productWeights?: Map<string, number>,
   ): NonNullable<BrainSessionState['upsellPending']> | null {
     const gap = Math.round((threshold - current) * 1000) / 1000;
     if (!(gap > 0)) return null;
+    const pieceUnits = ['PAKET', 'ADET', 'TANE', 'SAP', 'KOLI', 'TEPSI', 'PALET'];
+    const weightOf = (p: { product_name: string }) =>
+      Number(productWeights?.get(normalizeProductName(p.product_name)) || 0);
 
     if (type === 'weight') {
-      const eligible = products.filter((p) => ['KG', 'GR'].includes(normalizeProductUnit(p.unit)));
+      const eligible = products.filter((p) => {
+        const unit = normalizeProductUnit(p.unit);
+        return ['KG', 'GR'].includes(unit) || (pieceUnits.includes(unit) && weightOf(p) > 0);
+      });
       if (eligible.length !== 1) return null;
       const target = eligible[0];
       const unit = normalizeProductUnit(target.unit);
       const currentQty = Number(target.quantity) || 0;
-      const targetQty = unit === 'GR'
-        ? Math.round((currentQty + gap * 1000) * 1000) / 1000
-        : Math.round((currentQty + gap) * 1000) / 1000;
+      let targetQty: number;
+      if (unit === 'GR') {
+        targetQty = Math.round((currentQty + gap * 1000) * 1000) / 1000;
+      } else if (['KG'].includes(unit)) {
+        targetQty = Math.round((currentQty + gap) * 1000) / 1000;
+      } else {
+        const avgKg = weightOf(target) / 1000;
+        if (!(avgKg > 0)) return null;
+        const extraPieces = Math.ceil(gap / avgKg - 1e-9);
+        if (!(extraPieces > 0)) return null;
+        targetQty = currentQty + extraPieces;
+      }
       if (!(targetQty > currentQty)) return null;
       return {
         productName: target.product_name,
@@ -3395,7 +3551,7 @@ export class AiBrainService {
     const knownBirthday = birthdayPhone
       ? await this.hasKnownBirthday(input.tenantId, birthdayPhone).catch(() => false)
       : false;
-    const parts = [orderNumber ? `Sipariş numaranız: #${orderNumber}.` : 'Siparişiniz alındı.'];
+    const parts = [orderNumber ? `Dekontunuz alındı, teşekkür ederiz. Sipariş numaranız: #${orderNumber}.` : 'Dekontunuz alındı, teşekkür ederiz.'];
     if (!knownBirthday) {
       parts.push('Efendim doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.');
     }
@@ -3509,8 +3665,11 @@ export class AiBrainService {
     } catch {
       /* fiyat özeti alınamazsa yine de miktar güncellemesini bildir */
     }
+    const completedText = ['kg', 'gr'].includes(unit)
+      ? `${this.formatUpsellQty(pending.targetQty)} ${unit}'a tamamladım`
+      : `${this.formatUpsellQty(pending.targetQty)} ${unit} yaptım`;
     return {
-      reply: `Harika, ${pending.productName} miktarını ${this.formatUpsellQty(pending.targetQty)} ${unit}'a tamamladım.${quoteLine}${nextStep ? ' ' + nextStep : ''}`,
+      reply: `Harika, ${pending.productName} miktarını ${completedText}.${quoteLine}${nextStep ? ' ' + nextStep : ''}`,
       confidence: 100,
       orderCreated: false,
       sessionId,
@@ -3688,8 +3847,10 @@ export class AiBrainService {
     const feeQuestion = !durationWords &&
       /(kargo|gonderi|teslimat)[^.!?\n]*(ucret|fiyat|bedel|ne\s*kadar|kac\s*para|dahil|ucretsiz|bedava)/.test(folded);
     const timingQuestion =
-      /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|bugun.*(kargo|gonder|teslim)|yarin.*(kargo|gonder|teslim)|takip|kargom\s*nerede)/.test(folded);
+      /(kargolan|kargoya|kargom|kargomu|kargo.*ne\s*zaman|ne\s*zaman.*(kargo|teslim|gonder)|(kargo|teslim|gonder).*ne\s*zaman|gonderilir|kac\s*gunde|sure|(kargo|gonderi|teslim|gonder)[^.!?\n]*(bugun|bug\u00fcn|yarin|yar\u0131n|cikar|c\u0131kar|verilir)|(bugun|bug\u00fcn|yarin|yar\u0131n)[^.!?\n]*(kargo|gonderi|teslim|gonder)|takip|kargom\s*nerede)/.test(folded);
     if (!feeQuestion && !timingQuestion) return null;
+    const todayCargoQuestion =
+      /(bugun|bug\u00fcn)[^.!?\n]*(kargo|gonderi|gonder|teslim|kargoya|cikar|c\u0131kar|verilir)|(kargo|gonderi|gonder|teslim|kargoya)[^.!?\n]*(bugun|bug\u00fcn|cikar|c\u0131kar|verilir)/.test(folded);
 
     const paymentClarification = await this.persistTextPaymentForSideQuestion(
       input,
@@ -3697,7 +3858,7 @@ export class AiBrainService {
       sessionId,
       settings,
     );
-    if (existingOrderId && /(bugun|bug\u00fcn).*kargo|kargoya|kargola|bugun.*gonder|bug\u00fcn.*g\u00f6nder/.test(folded)) {
+    if (existingOrderId && todayCargoQuestion) {
       await this.supabase.db
         .from('orders')
         .update({ customer_note: lastMessage })
@@ -3723,8 +3884,6 @@ export class AiBrainService {
       parts.push(await this.buildCargoFeeReply(input.tenantId, products || [], settings));
     }
     if (timingQuestion) {
-      const todayCargoQuestion =
-        /(bugun)[^.!?\n]*(kargo|gonder|teslim|kargoya|cikar)|(kargo|gonder|teslim|kargoya)[^.!?\n]*(bugun)/.test(folded);
       const urgencyRequest = /(memnun olurum|memnun oluruz|rica ederim|ricam|aciliyet|acil|elimizden geleni|not al|not dus|not düş|bugun kargolarsan|bugun kargolarsaniz|bugun kargolasan|bugun yetis|bugun yetiş)/.test(folded);
       const lastAssistantWasTodayCargo = /(bugun kargoya vermeyi hedefliyoruz|bugun kargoya|kargoya vermeyi hedefliyoruz)/.test(foldTr(lastAssistant));
       if (todayCargoQuestion && (urgencyRequest || lastAssistantWasTodayCargo)) {
@@ -3736,7 +3895,7 @@ export class AiBrainService {
       } else {
         parts.push(
           todayCargoQuestion
-            ? this.buildTodayCargoReply(settings)
+            ? this.buildTodayCargoReply(settings, !!existingOrderId)
             : this.buildCargoTimingReply(existingOrderId ? order : undefined, settings),
         );
       }
@@ -3799,10 +3958,17 @@ export class AiBrainService {
     return 'Kargo ücreti şu an sistemde tanımlı değil; sipariş sonrası bilgilendirilecek.';
   }
 
-  private buildTodayCargoReply(settings: Record<string, unknown> | null | undefined): string {
+  private buildTodayCargoReply(
+    settings: Record<string, unknown> | null | undefined,
+    hasOrder = false,
+  ): string {
     const city = String(settings?.city_delivery_time || '').trim();
     const intercity = String(settings?.intercity_cargo_time || '').trim();
-    const parts = ['Sipari\u015finiz onayland\u0131\u011f\u0131nda bug\u00fcn kargoya vermeyi hedefliyoruz.'];
+    const parts = [
+      hasOrder
+        ? 'Sipari\u015finiz al\u0131nd\u0131; bug\u00fcn kargoya vermeyi hedefliyoruz.'
+        : 'Sipari\u015finiz onayland\u0131\u011f\u0131nda bug\u00fcn kargoya vermeyi hedefliyoruz.',
+    ];
     if (city || intercity) {
       if (city && intercity) {
         parts.push(`Teslimat s\u00fcremiz \u015fehir i\u00e7i ortalama ${city}, \u015fehir d\u0131\u015f\u0131 ise ${intercity}.`);
@@ -4246,7 +4412,7 @@ export class AiBrainService {
           `Dekontunuzu aldım${name ? ', sayın ' + name : ''}.`,
           'Ödemeniz kontrol edildikten sonra siparişiniz onaylanıp hazırlanacak; kargoya verildiğinde takip bilgisini paylaşacağız.',
         ].join(' ')
-      : 'Ödeme için teşekkür ederiz efendim, dekontu gönderebilir misiniz?';
+      : 'Teşekkürler efendim, dekont görselinizi bekliyorum.';
 
     // Bu tur AI çağrısı yapmadan döndüğü için audit'e elle yazılır; böylece yapısal
     // geçmiş ve panel/replay ilgili turu görür.

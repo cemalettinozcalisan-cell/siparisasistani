@@ -130,6 +130,8 @@ export class TaskDefinitionComponent {
         return 'Fatura modülü aktif ama AI fatura bilgisi HİÇ sormaz. Müşteri isterse "Fatura işlemlerini yetkili arkadaşımız yürütecek" der.';
       case 'always':
         return 'Sipariş başında (isim alındıktan sonra) fatura için şirket adı, vergi no/TCKN ve vergi dairesi iste, sonra siparişe geç.';
+      case 'on_request':
+        return 'Fatura bilgisi HİÇ sorma. Yalnızca müşteri açıkça işletme/kurumsal/ticari/şirket/fatura istiyorum/e-fatura/e-arşiv/e-arşiv istiyorum/e-fatura mükellefiyim/vergi mükellefiyim derse şirket adı, vergi no/TCKN ve vergi dairesini EKSİKSİZ ve ZORUNLU sor ve set_invoice ile kaydet. Aksi hâlde fatura sorusu sorma.';
       case 'required_only':
         return `SADECE gerekirse fatura sor: sipariş tutarı ${limit} TL limitini aşıyorsa veya uzaktan satışta otomatik e-arşiv ${remoteAuto ? 'aktifse' : 'pasifse (bu koşul yok)'}. Aksi halde sorma; müşteri verirse şirket adı, vergi no/TCKN ve vergi dairesini kaydet (Nihai Tüketici kabul et).`;
       case 'end':

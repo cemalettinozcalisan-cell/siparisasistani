@@ -1341,6 +1341,7 @@ export default function SettingsPage() {
                     onChange={(e) => saveAndKeep('invoice_ai_behavior', e.target.value)}
                     className="px-2 py-1.5 border border-gray-200 dark:border-slate-600 rounded text-sm bg-white dark:bg-slate-900 text-gray-900 dark:text-white w-full">
                     <option value="never">Hiç sorma — Fatura sürecine AI karışmaz</option>
+                    <option value="on_request">Sadece müşteri kurumsal/fatura talep ederse sor</option>
                     <option value="end">Sipariş sonunda sor — Veda aşamasında fatura bilgisi topla</option>
                     <option value="required_only">Sadece gerekiyorsa sor — Limit aşıldıysa veya uzaktan satışsa sor</option>
                     <option value="always">Her siparişte sor — Sipariş başında fatura bilgisi topla</option>

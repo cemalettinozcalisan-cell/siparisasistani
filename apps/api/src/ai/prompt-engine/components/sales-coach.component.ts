@@ -320,6 +320,11 @@ export class SalesCoachComponent {
         'AI fatura davranisi: SIPARIS SONUNDA SOR.',
         'Veda asamasinda bir kez sor: "Fatura icin sirket adi veya vergi numarasi gerekli mi?" Verirse sirket adi, vergi no/TCKN ve vergi dairesini alip kaydet; vermezse israr etme.',
       ],
+      on_request: [
+        'AI fatura davranisi: SADECE MUSTERI KURUMSAL/FATURA TALEP EDERSE SOR.',
+        'Musteri acikca isletme/kurumsal/ticari/sirket/fatura istiyorum/e-fatura/e-arsiv/e-arsiv istiyorum/e-fatura mukellefiyim/vergi mukellefiyim demedikce fatura bilgisi sorma.',
+        'Tetiklendiyse sirket adi, vergi no/TCKN ve vergi dairesini EKSIKSIZ ve ZORUNLU sor; set_invoice ile kaydet.',
+      ],
       required_only: [
         `AI fatura davranisi: SADECE GEREKIYORSA SOR (${limit} TL limit uzeri veya uzaktan satista ${remoteAuto ? 'aktif' : 'pasif'} kosulu).`,
         'Sadece su durumlarda fatura bilgisi topla: (a) siparis tutari fatura limitini asiyorsa, (b) uzaktan/kargo satisinda otomatik e-arsiv aktifse.',

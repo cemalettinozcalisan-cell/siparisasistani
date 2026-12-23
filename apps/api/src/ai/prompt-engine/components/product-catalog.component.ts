@@ -86,6 +86,7 @@ export class ProductCatalogComponent {
       lines.push('[SAP SUCUK SEÇENEKLERİ - PANELDE AKTİF]');
       lines.push(...sapLines);
       lines.push('SAP KURALLARI:');
+      lines.push('- Müşteri sucuk için "adet", "tane", "sap", "bağ" veya "kangal" derse Dana Kangal KG ürününe yönlendirme; paneldeki SAP sucuk gramaj seçeneklerini sun, gramaj sor ve seçimi PAKET olarak ekle.');
       lines.push('- Bu bölümdeki ürünler panelde SAP sucuk olarak tanımlı aktif seçeneklerdir. Müşteri açıkça "sap" veya "sap sucuk" demedikçe/sormadıkça bu seçeneklerden bahsetme, önerme.');
       lines.push(`- Müşteri sap sucuk sorarsa SEÇENEKLERİ kibar bir dille say; sap sucukların gramajının değişkenlik gösterebileceğini, isterse KG olarak (${kangalKgLabel}) satın alabileceğini söyle.`);
       lines.push(`- Müşteri sap sucukta ısrar ederse hangi gramajdan istediğini sor${sapGramOptions ? ` (paneldeki seçenekler: ${sapGramOptions})` : ''}. Gramaj söylemeden "4 sap" derse kendiliğinden bir gramaj SEÇME; hangi gramaj olduğunu sor. Seçilen ürünü paneldeki adıyla ve PAKET olarak siparişe al (1 sap = 1 paket).`);

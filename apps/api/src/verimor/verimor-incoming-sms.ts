@@ -46,7 +46,7 @@ export class VerimorIncomingSms {
         if (order) {
           const handled = await this.orderEngine.markDekontReceived(order.id, 'auto');
           if (handled) {
-            const reply = 'Dekontunuz alındı, esnafımız onaylayacak. En kısa sürede kargoya veriyoruz.';
+            const reply = 'Ödeme bildiriminiz alındı; esnafımız kontrol edecek. En kısa sürede kargoya veriyoruz.';
             await this.sms.sendSms(rawPhone, reply);
             return { received: true, replySent: true, dekontDetected: true };
           }

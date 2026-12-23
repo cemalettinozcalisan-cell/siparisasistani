@@ -22,6 +22,7 @@ export class VoiceHandler implements NotificationHandler {
       'ORDER_CANCEL_REQUESTED',
       'COMPLAINT_CREATED',
       'REQUEST_CREATED',
+      'PAYMENT_INFO_ESCALATED',
       'SUBSCRIPTION_THRESHOLD',
       'SYSTEM_HEALTH_FAILED',
     ];

@@ -11,6 +11,8 @@ import { ComplaintProcessorService } from '../complaint-processor/complaint-proc
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { ProductLookupService } from '../common/product-lookup.service';
 import { canonicalizeProductQuery, parseSaleTypes } from '../common/product-name';
+import { foldTr } from '../common/text-normalize';
+import { generateSessionLabel } from '../common/chat-session';
 import { resolveTrCity, resolveTrDistrict } from '../geo/tr-geo';
 import { normalizeTrPhone } from '../common/phone';
 import { formatAddressWithLocation, missingAddressParts as findMissingAddressParts } from '../common/address';
@@ -26,7 +28,8 @@ import { AiOrderInput, PaymentMethod } from '@siparis/types';
 
 export type OrderAiTool =
   | 'set_customer' | 'add_item' | 'set_address' | 'set_payment' | 'set_invoice'
-  | 'confirm_order' | 'update_order' | 'set_birthday' | 'send_payment_info' | 'escalate' | 'sleep'
+  | 'set_payment_info_channel' | 'confirm_order' | 'update_order' | 'set_birthday'
+  | 'send_payment_info' | 'escalate_payment_info' | 'escalate' | 'sleep'
   | 'get_order_status' | 'send_tracking' | 'get_customer_address' | 'update_customer'
   | 'cancel_order' | 'report_issue' | 'set_note';
 
@@ -37,6 +40,9 @@ interface Draft {
   invoice?: { company_name?: string; tax_number?: string; tax_office?: string };
   notes?: string;
   birthday?: string;
+  paymentInfoChannel?: 'whatsapp' | 'sms';
+  paymentInfoStatus?: 'sent' | 'fallback_sent' | 'failed_internal' | 'pending';
+  paymentInfoDeliveryChannel?: string;
   confirmed?: boolean;
   order?: { orderNumber: string; orderId: string; total: number; status: string };
   createdAt: number;
@@ -50,6 +56,7 @@ const UNIT_MAP: Record<string, string> = {
   koli: 'KOLI', kasa: 'KOLI',
   tepsi: 'TEPSI',
   sap: 'SAP', sapı: 'SAP', sapi: 'SAP', bağ: 'SAP', bag: 'SAP', demet: 'SAP',
+  kangal: 'SAP',
 };
 const normUnit = (v: unknown): string => {
   const k = String(v ?? '').trim().toLowerCase();
@@ -163,6 +170,8 @@ export class OrderAiToolsService {
       products: d.products,
       payment: d.payment || null,
       invoice: d.invoice || null,
+      paymentInfoChannel: d.paymentInfoChannel || null,
+      paymentInfoStatus: d.paymentInfoStatus || null,
       confirmed: !!d.confirmed,
       order: d.order || null,
     };
@@ -219,7 +228,7 @@ export class OrderAiToolsService {
         case 'add_item': {
           let product_name = String(args.product_name || args.product || args.name || '').trim();
           const quantity = Number(String(args.quantity ?? args.qty ?? 1).replace(/[^\d.,]/g, '').replace(',', '.'));
-          const unit = normUnit(args.unit || 'KG');
+          let unit = normUnit(args.unit || 'KG');
           if (!product_name) return { ok: false, error: 'ürün adı gerekli' };
           if (!isFinite(quantity) || quantity <= 0) return { ok: false, error: 'miktar pozitif olmalı' };
           // Sadece "sucuk" denirse çeşit tahmin etme; müşteriye sorulur.
@@ -240,6 +249,9 @@ export class OrderAiToolsService {
           product_name = String(resolvedProduct.product_name || product_name);
           // Panelde tanımlı satış tiplerini kontrol et: yanlış birimle fiyat hesaplanmasını engelle.
           const saleTypes = parseSaleTypes(resolvedProduct.sale_types);
+          if (saleTypes.includes('PAKET') && ['ADET', 'TANE', 'SAP', 'KANGAL', 'BAG'].includes(unit)) {
+            unit = 'PAKET';
+          }
           if (saleTypes.length && !saleTypes.includes(unit)) {
             if (unit === 'SAP') {
               return {
@@ -327,13 +339,33 @@ export class OrderAiToolsService {
           if (!p) return { ok: false, error: 'geçersiz ödeme yöntemi (iban|website|paytr|iyzico|cash_on_delivery|kapida_kart)' };
           d.payment = p;
           const cod = p === 'cash_on_delivery' || p === 'kapida_kart';
+          const isIban = p === 'iban';
           return {
             ok: true,
             result: {
               payment: p,
+              needsPaymentInfoChannel: isIban && !d.paymentInfoChannel,
+              paymentInfoChannel: d.paymentInfoChannel || null,
               note: cod
                 ? 'Kapida odemede ek ucret/komisyon alinmaz; kargo ucreti ayri ve net tutara dahildir.'
                 : undefined,
+            },
+          };
+        }
+        case 'set_payment_info_channel': {
+          const raw = foldTr(String(args.channel || args.payment_info_channel || args.info_channel || '').trim());
+          let channel: 'whatsapp' | 'sms' | null = null;
+          if (raw.includes('whatsapp')) channel = 'whatsapp';
+          else if (/(sms|mesaj|telefon mesaji)/.test(raw)) channel = 'sms';
+          if (!channel) {
+            return { ok: false, error: 'Kanal anlaşılamadı. Müşteriye hesap bilgilerini WhatsApp’tan mı, SMS olarak mı göndermemi istediğini sor.' };
+          }
+          d.paymentInfoChannel = channel;
+          return {
+            ok: true,
+            result: {
+              paymentInfoChannel: channel,
+              paymentInfoChannelLabel: channel === 'whatsapp' ? 'WhatsApp' : 'SMS',
             },
           };
         }
@@ -345,7 +377,16 @@ export class OrderAiToolsService {
           if (company_name) d.invoice.company_name = company_name;
           if (tax_number) d.invoice.tax_number = tax_number;
           if (tax_office) d.invoice.tax_office = tax_office;
-          return { ok: true, result: { invoice: d.invoice } };
+          const missingInvoiceFields = ['company_name', 'tax_number', 'tax_office']
+            .filter((key) => !String((d.invoice as Record<string, unknown>)?.[key] || '').trim());
+          return {
+            ok: true,
+            result: {
+              invoice: d.invoice,
+              missingFields: missingInvoiceFields,
+              complete: missingInvoiceFields.length === 0,
+            },
+          };
         }
         case 'confirm_order': {
           // İdempotent (FAZ 1): sipariş zaten oluştuysa hata yerine GÜNCELLE → onay sonrası değişiklik kaybolmaz.
@@ -369,6 +410,13 @@ export class OrderAiToolsService {
             source: 'PHONE',
             notes: d.notes,
           };
+          const isIban = String(d.payment || '').toLowerCase() === 'iban';
+          if (!alreadyCreated && isIban && !d.paymentInfoChannel) {
+            return {
+              ok: false,
+              error: 'Hesap bilgilerini göndermek için müşteriye önce WhatsApp’tan mı, SMS olarak mı göndermemi istediğini sor; set_payment_info_channel aracını çağır. Sonra confirm_order’ı çağır.',
+            };
+          }
           const v = this.validator.validate(input);
           if (!v.valid) {
             const errs = v.errors.join(' | ');
@@ -380,33 +428,39 @@ export class OrderAiToolsService {
           d.confirmed = true;
           d.order = { orderNumber: order.order_number, orderId: order.order_id, total: order.total_price, status: order.status };
           await this.recordSession(tenantId, sid, d, order);
-          // H5: Sipariş oluşunca müşteriye özet gönder (WhatsApp → olmazsa SMS). Sadece ilk oluşturmada.
-          if (!alreadyCreated) void this.sendOrderSummaryToCustomer(tenantId, d, order);
-          // IBAN ise havale bilgilerini telefon görüşmesi sırasında otomatik gönder.
-          const isIban = String(d.payment || '').toLowerCase() === 'iban';
-          let paymentInfo: { sent: boolean; channel: string } | null = null;
-          if (!alreadyCreated && isIban) {
-            try {
-              const pi = await this.sendPaymentInfo(tenantId, d);
-              paymentInfo = { sent: pi.sent, channel: pi.channel };
-            } catch (e) {
-              this.logger.warn(`Havale bilgisi otomatik gönderilemedi: ${(e as Error).message}`);
+          let paymentInfo: { sent: boolean; channel: string; status: string; fallback: boolean } | null = null;
+          if (!alreadyCreated) {
+            if (isIban) {
+              try {
+                const pi = await this.sendPaymentInfo(tenantId, d, d.paymentInfoChannel);
+                paymentInfo = pi;
+                d.paymentInfoStatus = pi.status as Draft['paymentInfoStatus'];
+                d.paymentInfoDeliveryChannel = pi.channel;
+              } catch (e) {
+                this.logger.warn(`Hesap bilgileri otomatik gönderilemedi: ${(e as Error).message}`);
+                d.paymentInfoStatus = 'failed_internal';
+                await this.escalatePaymentInfo(tenantId, d, 'delivery_failed', e instanceof Error ? e.message : String(e));
+              }
+            } else {
+              void this.sendOrderSummaryToCustomer(tenantId, d, order);
             }
           }
           return {
             ok: true,
             result: {
-              // IBAN'da sipariş numarası dekont onayından önce müşteriye/AI'ya verilmez.
-              orderNumber: isIban ? null : order.order_number,
-              orderNumberDeferred: isIban,
+              orderNumber: order.order_number,
+              orderNumberDeferred: false,
               orderId: order.order_id,
               total: order.total_price,
               status: order.status,
               updated: alreadyCreated,
-              askBirthday: !isIban,
-              paymentInfoSent: paymentInfo?.sent ?? null,
-              paymentInfoChannel: paymentInfo?.channel ?? null,
-              paymentInfoFallback: isIban && paymentInfo ? !paymentInfo.sent : null,
+              askBirthday: true,
+              paymentInfoChannel: d.paymentInfoChannel || null,
+              paymentInfoDeliveryChannel: paymentInfo?.channel || d.paymentInfoDeliveryChannel || null,
+              paymentInfoSent: paymentInfo ? paymentInfo.sent : null,
+              paymentInfoStatus: paymentInfo?.status || d.paymentInfoStatus || null,
+              paymentInfoFallback: paymentInfo ? paymentInfo.fallback : null,
+              paymentInfoFailedInternal: d.paymentInfoStatus === 'failed_internal',
             },
           };
         }
@@ -459,13 +513,13 @@ export class OrderAiToolsService {
           return {
             ok: true,
             result: {
-              orderNumber: isIbanUpdate ? null : updated.order_number,
-              orderNumberDeferred: isIbanUpdate,
+              orderNumber: updated.order_number,
+              orderNumberDeferred: false,
               orderId: updated.order_id,
               total: updated.total_price,
               status: updated.status,
               updated: true,
-              askBirthday: !isIbanUpdate,
+              askBirthday: false,
             },
           };
         }
@@ -513,20 +567,40 @@ export class OrderAiToolsService {
           if (!d.order) return { ok: false, error: 'Henüz onaylanmış sipariş yok; önce siparişi onayla (confirm_order).' };
           const phone = String(d.customer.phone || '').replace(/[^\d]/g, '');
           if (!phone) return { ok: false, error: 'Müşteri telefonu yok; havale bilgileri gönderilemez. Telefonu set_customer ile kaydet.' };
-          const pi = await this.sendPaymentInfo(tenantId, d);
+          const channelArg = String(args.channel || '').trim().toLowerCase();
+          const requestedChannel = channelArg.includes('whatsapp')
+            ? 'whatsapp'
+            : /(sms|mesaj)/.test(channelArg)
+              ? 'sms'
+              : d.paymentInfoChannel;
+          if (!requestedChannel) {
+            return { ok: false, error: 'Hesap bilgilerini WhatsApp’tan mı, SMS olarak mı göndermemi istediğini müşteriye sor ve set_payment_info_channel çağır.' };
+          }
+          const pi = await this.sendPaymentInfo(tenantId, d, requestedChannel);
+          d.paymentInfoStatus = pi.status as Draft['paymentInfoStatus'];
+          d.paymentInfoDeliveryChannel = pi.channel;
           return {
             ok: true,
             result: {
               sent: pi.sent,
-              queued: pi.queued,
               channel: pi.channel,
-              fallback: !pi.sent,
+              requestedChannel,
+              status: pi.status,
+              fallback: pi.fallback,
+              failedInternal: pi.status === 'failed_internal',
               to: this.toIntlPhone(phone),
               message: pi.sent
-                ? 'Havale ve sipariş bilgileri müşteriye iletildi.'
-                : 'Havale ve sipariş bilgileri işletme tarafından iletilecek.',
+                ? (pi.status === 'fallback_sent'
+                  ? 'Sipariş özeti ve hesap bilgileri SMS ile iletildi.'
+                  : 'Sipariş özeti ve hesap bilgileri müşteriye iletildi.')
+                : 'İşletme bilgilendirildi.',
             },
           };
+        }
+        case 'escalate_payment_info': {
+          const reason = String(args.reason || 'customer_insisted').trim();
+          await this.escalatePaymentInfo(tenantId, d, reason, String(args.note || ''));
+          return { ok: true, result: { escalated: true, reason } };
         }
         case 'set_note': {
           const note = String(args.note || args.text || args.message || '').trim();
@@ -627,41 +701,256 @@ export class OrderAiToolsService {
     }
   }
 
-  /** Havale/sipariş bilgileri WhatsApp mesajı (IBAN + sipariş detayı + tutar + kargo + adres + telefon). */
-  private async buildPaymentMessage(tenantId: string, d: Draft): Promise<string> {
+  /** Havale/sipariş bilgileri mesajı (IBAN + sipariş no + özet + tutar + kargo + banka bilgileri). */
+  private async getPaymentMessageContext(tenantId: string, d: Draft): Promise<{
+    tenantName: string;
+    iban: string;
+    bankName: string;
+    accountHolder: string;
+    cargoLine: string;
+    subtotal: number;
+    itemsText: string;
+  }> {
     const tl = (n: any) => Number(n || 0).toLocaleString('tr-TR');
     let tenantName = '';
     let iban = '';
+    let bankName = '';
+    let accountHolder = '';
     try {
-      const { data } = await this.supabase.db.from('tenants').select('company_name, iban').eq('id', tenantId).maybeSingle();
-      tenantName = String((data as any)?.company_name || '').trim();
-      iban = String((data as any)?.iban || '').trim();
+      const [{ data: tenant }, { data: settings }] = await Promise.all([
+        this.supabase.db.from('tenants').select('company_name, iban').eq('id', tenantId).maybeSingle(),
+        this.supabase.db.from('tenant_settings').select('bank_name, recipient_name, iban_number').eq('tenant_id', tenantId).maybeSingle(),
+      ]);
+      tenantName = String((tenant as any)?.company_name || '').trim();
+      iban = String((settings as any)?.iban_number || (tenant as any)?.iban || '').trim();
+      bankName = String((settings as any)?.bank_name || '').trim();
+      accountHolder = String((settings as any)?.recipient_name || tenantName || '').trim();
     } catch { /* yoksay */ }
 
     let cargoLine = '';
+    let subtotal = 0;
     try {
       const quote = await this.pricing.quote(tenantId, d.products);
+      subtotal = Number(quote.subtotal || 0);
       cargoLine = quote.free_shipping
         ? 'Kargo: Ücretsiz'
         : quote.shipping > 0
           ? `Kargo: ${tl(quote.shipping)} TL`
-          : '';
+          : 'Kargo: Ücretsiz';
     } catch { /* yoksay */ }
 
-    const items = d.products.map((p) => `${p.quantity} ${p.unit.toLowerCase()} ${p.product_name}`).join(', ');
+    const itemsText = d.products.map((p) => `${p.quantity} ${p.unit.toLowerCase()} ${p.product_name}`).join(', ');
+    return { tenantName, iban, bankName, accountHolder, cargoLine, subtotal, itemsText };
+  }
+
+  private async buildPaymentMessage(tenantId: string, d: Draft): Promise<string> {
+    const tl = (n: any) => Number(n || 0).toLocaleString('tr-TR');
+    const ctx = await this.getPaymentMessageContext(tenantId, d);
     const address = formatAddressWithLocation(d.customer.address, d.customer.district, d.customer.city);
     return [
-      `🧾 ${tenantName} — Sipariş Bilgileri`,
-      `Sipariş No: Dekont onayından sonra iletilecek`,
+      `🏭 ${ctx.tenantName || 'İşletmemiz'} — Sipariş Bilgileri`,
+      `Sipariş No: #${d.order?.orderNumber || '-'}`,
       `Alıcı: ${d.customer.name || '-'}`,
-      `Ürünler: ${items}`,
+      `Ürünler: ${ctx.itemsText}`,
       `Toplam: ${tl(d.order?.total)} TL`,
-      cargoLine,
+      ctx.cargoLine,
       'Ödeme: Havale/EFT',
-      iban ? `IBAN: ${iban}` : '',
+      ctx.bankName ? `Banka: ${ctx.bankName}` : '',
+      ctx.accountHolder ? `Hesap Sahibi: ${ctx.accountHolder}` : '',
+      ctx.iban ? `IBAN: ${ctx.iban}` : '',
+      `Açıklama: #${d.order?.orderNumber || '-'}`,
       `Teslimat Adresi: ${address || '-'}`,
       `Telefon: ${d.customer.phone || '-'}`,
+      'Dekontu bu mesaja yanıt olarak gönderin; ödeme onaylandığında siparişiniz hazırlanacak.',
     ].filter(Boolean).join('\n');
+  }
+
+  private async buildSmsPaymentMessage(tenantId: string, d: Draft, waLink: string): Promise<string> {
+    const tl = (n: any) => Number(n || 0).toLocaleString('tr-TR');
+    const ctx = await this.getPaymentMessageContext(tenantId, d);
+    return [
+      `Sayın ${d.customer.name || 'müşterimiz'}, #${d.order?.orderNumber || '-'} numaralı siparişiniz alındı.`,
+      `Ürünler: ${ctx.itemsText}`,
+      `${ctx.cargoLine} | Toplam: ${tl(d.order?.total)} TL`,
+      ctx.bankName ? `Banka: ${ctx.bankName}` : '',
+      ctx.accountHolder ? `Hesap Sahibi: ${ctx.accountHolder}` : '',
+      ctx.iban ? `IBAN: ${ctx.iban}` : '',
+      `Açıklama: #${d.order?.orderNumber || '-'}`,
+      waLink ? `WhatsApp'tan devam: ${waLink}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  private async buildWhatsAppHandoffLink(tenantId: string, d: Draft): Promise<string> {
+    const tenantPhone = await this.getTenantPhone(tenantId);
+    if (!tenantPhone || !d.order?.orderNumber) return '';
+    const target = this.toIntlPhone(tenantPhone);
+    if (!target) return '';
+    const text = `Merhaba, #${d.order.orderNumber} numaralı siparişimin özetini ve havale/EFT bilgilerini alabilir miyim?`;
+    return `https://wa.me/${target}?text=${encodeURIComponent(text)}`;
+  }
+
+  private async linkWhatsAppSession(tenantId: string, d: Draft): Promise<void> {
+    try {
+      const phone = String(d.customer.phone || '').replace(/[^\d]/g, '');
+      const orderId = d.order?.orderId;
+      if (!phone || !orderId) return;
+      const { data: active } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('id, session_data')
+        .eq('tenant_id', tenantId)
+        .eq('channel', 'whatsapp')
+        .eq('phone', phone)
+        .eq('status', 'active')
+        .limit(1)
+        .maybeSingle();
+      const sessionData = {
+        orderTargetId: orderId,
+        paymentInfoChannel: d.paymentInfoChannel || null,
+        customerName: d.customer.name || '',
+        products: d.products,
+        address: d.customer.address || '',
+        city: d.customer.city || '',
+        district: d.customer.district || '',
+      };
+      if (active?.id) {
+        let activeData: Record<string, unknown> = {};
+        try {
+          const raw = (active as any).session_data;
+          activeData = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
+        } catch { activeData = {}; }
+        await this.supabase.db.from('conversation_sessions').update({
+          order_id: orderId,
+          updated_at: new Date().toISOString(),
+          session_data: JSON.stringify({ ...activeData, ...sessionData }),
+        }).eq('id', (active as any).id);
+        return;
+      }
+      const now = new Date().toISOString();
+      await this.supabase.db.from('conversation_sessions').insert({
+        tenant_id: tenantId,
+        channel: 'whatsapp',
+        channel_source: 'whatsapp',
+        phone,
+        status: 'active',
+        order_id: orderId,
+        messages: [],
+        session_label: generateSessionLabel(),
+        session_data: JSON.stringify(sessionData),
+        created_at: now,
+        updated_at: now,
+      });
+    } catch (e) {
+      this.logger.warn(`WhatsApp oturumu bağlanamadı: ${(e as Error).message}`);
+    }
+  }
+
+  private async sendSmsWithRetries(tenantId: string, to: string, body: string, orderId?: string): Promise<{ success: boolean; error?: string }> {
+    const target = this.toIntlPhone(to);
+    if (!target) return { success: false, error: 'hedef yok' };
+    let lastError = '';
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const sms = await this.outbound.send({ tenantId, channel: 'sms', to: target, body, orderId });
+        if (sms.success) return { success: true };
+        lastError = sms.error || 'SMS gönderilemedi';
+      } catch (e) {
+        lastError = (e as Error).message;
+      }
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+    }
+    return { success: false, error: lastError };
+  }
+
+  private async sendWhatsAppPaymentInfo(tenantId: string, to: string, body: string, orderId: string, d: Draft): Promise<{ success: boolean; error?: string }> {
+    const target = this.toIntlPhone(to);
+    if (!target) return { success: false, error: 'hedef yok' };
+    let lastError = '';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const wa = await this.outbound.send({ tenantId, channel: 'whatsapp', to: target, body, orderId });
+        if (wa.success) return { success: true };
+        lastError = wa.error || 'WhatsApp gönderilemedi';
+      } catch (e) {
+        lastError = (e as Error).message;
+      }
+    }
+    // Onaylı WhatsApp utility şablonu varsa onu dene.
+    for (const templateName of ['phone_payment_info', 'payment_info']) {
+      try {
+        const { data: tpl } = await this.supabase.db
+          .from('whatsapp_templates')
+          .select('name, body')
+          .eq('tenant_id', tenantId)
+          .eq('name', templateName)
+          .eq('status', 'approved')
+          .maybeSingle();
+        if (!tpl?.name) continue;
+        const ctx = await this.getPaymentMessageContext(tenantId, d);
+        const total = `${Number(d.order?.total || 0).toLocaleString('tr-TR')} TL`;
+        const variables: Record<string, string> = templateName === 'payment_info'
+          ? { '1': d.customer.name || 'Değerli Müşterimiz', '2': total, '3': ctx.iban }
+          : {
+              '1': d.customer.name || 'Değerli Müşterimiz',
+              '2': `#${d.order?.orderNumber || ''}`,
+              '3': ctx.itemsText,
+              '4': total,
+              '5': ctx.iban,
+              '6': ctx.bankName,
+              '7': ctx.accountHolder,
+              '8': `#${d.order?.orderNumber || ''}`,
+            };
+        const waTpl = await this.outbound.send({
+          tenantId,
+          channel: 'whatsapp',
+          to: target,
+          body,
+          orderId,
+          templateId: tpl.name,
+          variables,
+        });
+        if (waTpl.success) return { success: true };
+        lastError = waTpl.error || lastError;
+      } catch (e) {
+        lastError = (e as Error).message;
+      }
+    }
+    return { success: false, error: lastError };
+  }
+
+  private async escalatePaymentInfo(tenantId: string, d: Draft, reason: string, note = ''): Promise<void> {
+    const orderNumber = d.order?.orderNumber || '';
+    const customerName = d.customer.name || '';
+    const customerPhone = d.customer.phone || '';
+    const channelLabel = d.paymentInfoChannel === 'sms' ? 'SMS' : d.paymentInfoChannel === 'whatsapp' ? 'WhatsApp' : 'WhatsApp/SMS';
+    const isInsist = /insist|iban_voice|customer/i.test(reason);
+    const description = isInsist
+      ? `#${orderNumber || '-'} nolu siparişte müşteri havale hesap bilgilerini telefonda istedi; WhatsApp/SMS gönderimini kabul etmedi. Acil geri dönüş bekliyor.`
+      : `#${orderNumber || '-'} nolu siparişin hesap bilgileri müşteriye ${channelLabel} ile gönderilemedi. Acil kontrol gerekiyor.${note ? ` (${note})` : ''}`;
+    const voiceText = isInsist
+      ? `Patron, ${orderNumber ? '#' + orderNumber + ' numaralı siparişte ' : ''}müşteri havale hesap bilgilerini telefonda istedi; WhatsApp veya SMS gönderimini kabul etmedi. Acil geri dönüş bekliyor.`
+      : `Patron, ${orderNumber ? '#' + orderNumber + ' numaralı siparişin ' : ''}hesap bilgileri müşteriye ${channelLabel} ile gönderilemedi. Acil olarak kontrol etmeniz gerekiyor.`;
+    try {
+      await this.supabase.db.from('notifications').insert({
+        tenant_id: tenantId,
+        type: 'payment_info_escalation',
+        title: isInsist ? 'Acil: Hesap Bilgisi Telefonda İstendi' : 'Acil: Hesap Bilgileri İletilemedi',
+        message: `${customerName || 'Müşteri'} - ${description}`,
+        status: 'unread',
+      });
+    } catch { /* yoksay */ }
+    this.eventBus.emit(SystemEvents.PAYMENT_INFO_ESCALATED, tenantId, {
+      entityType: 'order',
+      orderId: d.order?.orderId,
+      orderNumber,
+      customerName,
+      customerPhone,
+      description,
+      voiceText,
+      channel: 'phone',
+      priority: 'URGENT',
+      actorType: 'AI',
+      reason,
+    }, d.order?.orderId);
   }
 
   /** Oturum kaydı (conversation_sessions) — sipariş oluşunca. */
@@ -980,53 +1269,76 @@ export class OrderAiToolsService {
     };
   }
 
-  /** Havale/IBAN bilgilerini WhatsApp → olmazsa SMS ile gönderir; gerçek sonucu döner. */
+  /**
+   * Seçilen kanaldan sipariş özeti + hesap bilgilerini gönderir.
+   * WhatsApp başarısızsa SMS + wa.me linki fallback'i devreye girer.
+   * Müşteriye hata söylenmez; iki kanal da başarısızsa esnafa acil bildirim gider.
+   */
   private async sendPaymentInfo(
     tenantId: string,
     d: Draft,
-  ): Promise<{ sent: boolean; channel: string; queued: boolean }> {
+    requestedChannel?: 'whatsapp' | 'sms',
+  ): Promise<{ sent: boolean; channel: string; status: 'sent' | 'fallback_sent' | 'failed_internal'; fallback: boolean }> {
     const phone = String(d.customer.phone || '').replace(/[^\d]/g, '');
-    if (!d.order || !phone) return { sent: false, channel: 'none', queued: false };
-    const body = await this.buildPaymentMessage(tenantId, d);
-    let templateVars: Record<string, string> | undefined;
-    try {
-      const { data: tenant } = await this.supabase.db
-        .from('tenants')
-        .select('company_name, iban')
-        .eq('id', tenantId)
-        .maybeSingle();
-      templateVars = {
-        '1': d.customer.name || 'Değerli müşterimiz',
-        '2': `${Number(d.order.total || 0).toLocaleString('tr-TR')} TL`,
-        '3': String((tenant as Record<string, unknown> | null)?.iban || '').trim(),
-      };
-    } catch { /* yoksay */ }
-    const result = await this.sendWhatsappThenSms(tenantId, phone, body, d.order.orderId, {
-      name: 'payment_info',
-      variables: templateVars || {},
-    });
-    if (!result.success) {
-      // Müşteriye hata söylenmez; esnaf panelinde manuel gönderim uyarısı oluşur.
-      try {
+    if (!d.order || !phone) {
+      await this.escalatePaymentInfo(tenantId, d, 'delivery_failed', 'telefon veya sipariş bilgisi yok');
+      return { sent: false, channel: 'none', status: 'failed_internal', fallback: false };
+    }
+    const channel: 'whatsapp' | 'sms' = requestedChannel || d.paymentInfoChannel || 'whatsapp';
+    d.paymentInfoChannel = channel;
+    const waLink = await this.buildWhatsAppHandoffLink(tenantId, d);
+    const smsBody = await this.buildSmsPaymentMessage(tenantId, d, waLink);
+
+    if (channel === 'whatsapp') {
+      const body = await this.buildPaymentMessage(tenantId, d);
+      const wa = await this.sendWhatsAppPaymentInfo(tenantId, phone, body, d.order.orderId, d);
+      if (wa.success) {
+        await this.linkWhatsAppSession(tenantId, d);
+        return { sent: true, channel: 'whatsapp', status: 'sent', fallback: false };
+      }
+      this.logger.warn(`WhatsApp hesap bilgisi gönderilemedi, SMS fallback deneniyor: ${wa.error || ''}`);
+      const sms = await this.sendSmsWithRetries(tenantId, phone, smsBody, d.order.orderId);
+      if (sms.success) {
+        await this.linkWhatsAppSession(tenantId, d);
+        this.logger.log(`Hesap bilgisi SMS fallback ile gönderildi: #${d.order.orderNumber}`);
+        return { sent: true, channel: 'sms', status: 'fallback_sent', fallback: true };
+      }
+      await this.escalatePaymentInfo(tenantId, d, 'delivery_failed', sms.error || wa.error || '');
+      const smsFailed = !sms.success;
+      if (smsFailed) try {
         await this.supabase.db.from('activity_logs').insert({
           tenant_id: tenantId,
           entity_type: 'order',
           entity_id: d.order.orderId,
           event_type: 'PAYMENT_INFO_DELIVERY_FAILED',
-          description: 'Havale bilgileri müşteriye otomatik iletilemedi; manuel gönderim gerekli.',
-          metadata: {
-            orderNumber: d.order.orderNumber,
-            customerPhone: this.toIntlPhone(phone),
-            manualWhatsappUrl: `https://wa.me/${this.toIntlPhone(phone)}?text=${encodeURIComponent(body)}`,
-          },
+          description: 'Hesap bilgileri müşteriye WhatsApp ve SMS ile iletilemedi; acil kontrol gerekli.',
+          metadata: { orderNumber: d.order.orderNumber, customerPhone: this.toIntlPhone(phone), channel },
           actor_type: 'AI',
           actor_id: null,
         });
-      } catch (e) {
-        this.logger.warn(`Panel bildirimi yazılamadı: ${(e as Error).message}`);
-      }
+      } catch { /* yoksay */ }
+      return { sent: false, channel: 'none', status: 'failed_internal', fallback: false };
     }
-    return { sent: result.success, channel: result.channel, queued: !result.success };
+
+    const sms = await this.sendSmsWithRetries(tenantId, phone, smsBody, d.order.orderId);
+    if (sms.success) {
+      await this.linkWhatsAppSession(tenantId, d);
+      return { sent: true, channel: 'sms', status: 'sent', fallback: false };
+    }
+    await this.escalatePaymentInfo(tenantId, d, 'delivery_failed', sms.error || '');
+    try {
+      await this.supabase.db.from('activity_logs').insert({
+        tenant_id: tenantId,
+        entity_type: 'order',
+        entity_id: d.order.orderId,
+        event_type: 'PAYMENT_INFO_DELIVERY_FAILED',
+        description: 'Hesap bilgileri müşteriye SMS ile iletilemedi; acil kontrol gerekli.',
+        metadata: { orderNumber: d.order.orderNumber, customerPhone: this.toIntlPhone(phone), channel },
+        actor_type: 'AI',
+        actor_id: null,
+      });
+    } catch { /* yoksay */ }
+    return { sent: false, channel: 'none', status: 'failed_internal', fallback: false };
   }
 
   /** H5: Sipariş oluşunca müşteriye özet gönder (WhatsApp → olmazsa SMS). */

@@ -26,16 +26,18 @@ const ORDER_TOOL: any = {
     'add_item {product_name, quantity, unit} (her urun icin; unit: KG|GR|PAKET|ADET|KOLI|TEPSI), ' +
     'set_address {address, city, district} (teslimat adresi; il ve ilçe zorunlu), ' +
     'set_payment {payment} (iban|website|paytr|iyzico|cash_on_delivery|kapida_kart), ' +
+    'set_payment_info_channel {channel} (IBAN secilince whatsapp|sms kanalini kaydet; confirm_order oncesi zorunlu), ' +
     'set_invoice {company_name, tax_number, tax_office} (fatura icin firma adi, vergi no/TCKN ve vergi dairesi), ' +
     'confirm_order {} (musteri ACIKCA onaylayinca), ' +
-    'send_payment_info {} (havale/IBAN ve siparis bilgisini WhatsApp ile gonder; IBAN i tek tek OKUMA). ' +
+    'send_payment_info {} (havale/IBAN ve siparis bilgisini secilen kanaldan gonder; IBAN i tek tek OKUMA), ' +
+    'escalate_payment_info {reason, note} (musteri telefonda hesap bilgisi isterse/ısrar ederse esnafa acil bildirim). ' +
     'Ayrica: escalate {} (insana devret), sleep {} (görusmeyi kapat). ' +
     'report_issue {type, description, severity} (musteri talep/şikayet veya görsel/SAP talebi; panel talebi açar). ' +
     'Kullanici onaylamadan confirm_order CAGIRMA. Bilgi eksikse once sor.',
   parameters: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'set_customer|add_item|set_address|set_payment|set_invoice|confirm_order|send_payment_info|report_issue|cancel_order|escalate|sleep' },
+      action: { type: 'string', description: 'set_customer|add_item|set_address|set_payment|set_payment_info_channel|set_invoice|confirm_order|send_payment_info|escalate_payment_info|report_issue|cancel_order|escalate|sleep' },
       args: { type: 'object', description: 'Araç parametreleri' },
     },
     required: ['action'],

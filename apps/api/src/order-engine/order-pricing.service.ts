@@ -164,7 +164,7 @@ export class OrderPricingService {
   private weightFromUnit(product: Record<string, unknown> | null, unit: string, quantity: number): number {
     if (unit === 'KG' || unit === 'KILO' || unit === 'KILOGRAM') return this.roundWeight(quantity);
     if (unit === 'GR' || unit === 'GRAM') return this.roundWeight(quantity / 1000);
-    if (unit === 'PAKET') {
+    if (unit === 'PAKET' || unit === 'ADET' || unit === 'TANE') {
       const avg = Number(product?.avg_weight_gr) || 0;
       return avg > 0 ? this.roundWeight((avg / 1000) * quantity) : 0;
     }

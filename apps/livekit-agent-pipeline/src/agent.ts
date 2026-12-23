@@ -454,11 +454,11 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
     llm.tool({
       name: 'add_item',
       description:
-        'Siparise urun ekler ve sunucu toplamini dondurur. Musteri urun+miktar soyleyince VEYA fiyat/hesap sorunca hemen cagir. product_name katalogdaki TAM urun adi olmali. unit: kg|adet|sap|koli|tepsi. Fiyati yalnizca bu aracin total degerinden soyle; kendi hesaplama yapma. Tek turda yalnizca bu araci cagir.',
+        'Siparise urun ekler ve sunucu toplamini dondurur. Musteri urun+miktar soyleyince VEYA fiyat/hesap sorunca hemen cagir. product_name katalogdaki TAM urun adi olmali. unit: kg|paket|adet|sap|koli|tepsi. Sap sucuk adet/tane/sap/bag/kangal istenirse SAP gramaj secenegini secip PAKET olarak ekle. Fiyati yalnizca bu aracin total degerinden soyle; kendi hesaplama yapma. Tek turda yalnizca bu araci cagir.',
       parameters: z.object({
-        product_name: z.string().describe('Katalogdaki tam ürün adı'),
-        quantity: z.number().describe('Miktar (sayı)'),
-        unit: z.string().optional().describe('kg|adet|sap|koli|tepsi'),
+        product_name: z.string().describe('Katalogdaki tam urun adi'),
+        quantity: z.number().describe('Miktar (sayi)'),
+        unit: z.string().optional().describe('kg|paket|adet|sap|koli|tepsi'),
       }),
       execute: async (args) => call('add_item', args as Record<string, unknown>),
     }),
@@ -480,6 +480,15 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
         payment: z.string().describe('iban|website|paytr|iyzico|cash_on_delivery|kapida_kart'),
       }),
       execute: async (args) => call('set_payment', args as Record<string, unknown>),
+    }),
+    llm.tool({
+      name: 'set_payment_info_channel',
+      description:
+        'Havale/EFT seçildiğinde müşterinin hesap bilgilerini hangi kanaldan almak istediğini kaydeder. Müşteri WhatsApp mı SMS/mesaj mı söylediyse HEMEN çağır. channel: whatsapp | sms. Tek turda yalnızca bu aracı çağır.',
+      parameters: z.object({
+        channel: z.enum(['whatsapp', 'sms']).describe('Müşterinin tercih ettiği bilgi kanalı'),
+      }),
+      execute: async (args) => call('set_payment_info_channel', args as Record<string, unknown>),
     }),
     llm.tool({
       name: 'set_invoice',
@@ -572,8 +581,17 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
     }),
     llm.tool({
       name: 'send_payment_info',
-      description: 'Müşteri IBAN/havale bilgisi isterse havale ve sipariş bilgilerini WhatsApp üzerinden gönderir. Parametre almaz.',
+      description: 'Müşteri sipariş sonrası hesap bilgilerini tekrar isterse, seçilen WhatsApp/SMS kanalıyla sipariş özeti ve havale bilgilerini gönderir. Parametre almaz; kanal tercihi set_payment_info_channel ile kaydedilmiş olmalıdır.',
       execute: async () => call('send_payment_info', {}),
+    }),
+    llm.tool({
+      name: 'escalate_payment_info',
+      description: 'Müşteri IBAN/hesap bilgilerini telefonda okumamız için ısrar ederse veya hesap bilgisi gönderimi müşteriye iletilemezse acil esnaf bildirimi oluşturur. Parametre: reason=customer_insisted|delivery_failed. IBAN bilgisini asla telefonda okuma.',
+      parameters: z.object({
+        reason: z.string().optional().describe('customer_insisted | delivery_failed'),
+        note: z.string().optional().describe('Kısa açıklama'),
+      }),
+      execute: async (args) => call('escalate_payment_info', args as Record<string, unknown>),
     }),
     llm.tool({
       name: 'escalate',

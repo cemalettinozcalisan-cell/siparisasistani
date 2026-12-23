@@ -21,6 +21,7 @@ const EVENT_PREF_KEY: Record<string, string> = {
   ORDER_CANCELLED: 'order_voice',
   ORDER_CANCEL_REQUESTED: 'order_voice',
   REQUEST_CREATED: 'request_voice',
+  PAYMENT_INFO_ESCALATED: 'order_voice',
   COMPLAINT_CREATED: 'complaint_voice',
   SUBSCRIPTION_THRESHOLD: 'subscription_voice',
 };
@@ -32,6 +33,7 @@ const EVENT_LABEL: Record<string, string> = {
   ORDER_CANCELLED: 'iptal edilen sipariş',
   ORDER_CANCEL_REQUESTED: 'iptal talebi',
   REQUEST_CREATED: 'müşteri talebi',
+  PAYMENT_INFO_ESCALATED: 'acil hesap bilgisi bildirimi',
   COMPLAINT_CREATED: 'müşteri şikâyeti',
   SUBSCRIPTION_THRESHOLD: 'abonelik uyarısı',
   TEST: 'test bildirimi',
@@ -250,7 +252,7 @@ export class VoiceNotificationService {
         entity_id: entityId || null,
         dedup_key: dedupKey || null,
         voice_text: text,
-        priority: eventType === 'ORDER_CREATED' ? 1 : 5,
+        priority: eventType === 'ORDER_CREATED' || eventType === 'PAYMENT_INFO_ESCALATED' ? 1 : 5,
         status: 'pending',
       });
       if (error) { this.logger.warn(`${tag} insert hatasi: ${error.message}`); return; }
@@ -374,6 +376,9 @@ export class VoiceNotificationService {
   }
 
   private buildText(eventType: string, cfg: AiEmployeeConfig, payload: Record<string, unknown>): string {
+    if (eventType === 'PAYMENT_INFO_ESCALATED' && payload.voiceText) {
+      return String(payload.voiceText).trim();
+    }
     const sal = this.salutation(cfg);
     const num = payload.orderNumber ? `#${String(payload.orderNumber)}` : '';
     const price = payload.totalPrice ? `${Number(payload.totalPrice).toLocaleString('tr-TR')} TL` : '';
