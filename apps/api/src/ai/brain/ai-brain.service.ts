@@ -121,6 +121,8 @@ interface BrainSessionState {
   savedCity?: string;
   addressConfirmationPending?: boolean;
   savedAddressRejected?: boolean;
+  phoneRefusalPending?: boolean;
+  manualOrderRequested?: boolean;
 }
 
 const NAME_TOKEN_REGEX = /^[A-Za-zÇĞİÖŞÜçğıöşü]+(?:['’\-][A-Za-zÇĞİÖŞÜçğıöşü]+)?$/;
@@ -502,6 +504,16 @@ export class AiBrainService {
       duplicateWarning,
     );
     if (postDekontReply) return postDekontReply;
+
+    const instagramPhoneReply = await this.maybeHandleInstagramPhoneRefusal(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      settings,
+      duplicateWarning,
+    );
+    if (instagramPhoneReply) return instagramPhoneReply;
 
     // Kargo ücretsiz teklifine "tamam/evet/olur" gibi kısa onayları deterministik uygula.
     const upsellReply = await this.maybeHandlePendingUpsell(
@@ -906,7 +918,7 @@ export class AiBrainService {
         ...(identityNumber ? { identityNumber } : {}),
         ...(taxOffice ? { taxOffice } : {}),
         ...(effectiveName ? { customerName: effectiveName } : invalidNameCleared ? { customerName: '' } : {}),
-        ...(input.channel === 'instagram' && effectivePhone ? { phone: effectivePhone } : {}),
+        ...(input.channel === 'instagram' && effectivePhone ? { phone: effectivePhone, phoneRefusalPending: false, manualOrderRequested: false } : {}),
         ...(knownUnknownParts.length ? { addressUnknownParts: knownUnknownParts } : {}),
         ...(address ? { address } : {}),
         ...(city ? { city } : {}),
@@ -2882,6 +2894,160 @@ export class AiBrainService {
    * Toptan fiyat bilgi talebini karşılar: miktarı toplar ve panele talep açar.
    * Telefon akışı etkilenmez.
    */
+  /**
+   * Instagram'da telefon bilgisi yokken müşteri numara paylaşmak istemezse:
+   * önce neden gerektiğini açıklar; kargo firması sorulursa panel ayarını cevaplar;
+   * red devam ederse veya kargo firmasında kayıtlı numarası olduğunu söylerse
+   * sipariş oluşturmadan esnafa manuel geri dönüş talebi açar.
+   */
+  private async maybeHandleInstagramPhoneRefusal(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    settings: Record<string, unknown> | null | undefined,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel !== 'instagram') return null;
+    if (String(sessionState.phone || input.phone || '').trim()) return null;
+    if (sessionState.orderTargetId) return null;
+
+    const rawDigits = String(lastMessage || '').replace(/\D/g, '');
+    if (rawDigits.length >= 10) return null;
+
+    const folded = foldTr(lastMessage);
+    const asksCargoFirm = /(hangi\s*kargo|kargo[^.!?\n]*(firma|sirket|marka|anlasma)|(firma|sirket)[^.!?\n]*kargo)/i.test(folded);
+    const carrierRegistered = /(kargo[^.!?\n]*(numara|numaram|kayit|kayitli|telefon)|(numara|numaram)[^.!?\n]*kargo|kargo[^.!?\n]*(beni|arar|aray|ulas)|beni\s*kargo)/i.test(folded);
+    const refuses = /(telefon[^.!?\n]*(verme|vermek|paylas|istemiyorum|istemem|yok|olmayacak)|numara[^.!?\n]*(verme|vermek|paylas|istemiyorum|istemem|yok|olmayacak)|telefonum\s*yok|numaram\s*yok|telefon\s*paylasmak\s*istemiyorum|numara\s*paylasmak\s*istemiyorum)/i.test(folded);
+    if (!asksCargoFirm && !carrierRegistered && !refuses && !sessionState.manualOrderRequested) return null;
+
+    if (sessionState.manualOrderRequested) {
+      return {
+        reply: 'Talebiniz yetkili arkadaşlara iletildi efendim; sizinle iletişime geçecekler.',
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: true,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'CALLBACK',
+      };
+    }
+
+    if (asksCargoFirm && !carrierRegistered) {
+      const firms = this.configuredCargoFirmNames(settings);
+      const firmText = firms.length
+        ? `Kargo firmamız ${firms.join(', ')}.`
+        : 'Kargo firması bilgimiz sistemde tanımlı değil; yetkili arkadaşlarımız bilgi verecek.';
+      if (refuses) {
+        await this.patchSessionState(sessionId, { phoneRefusalPending: true });
+        sessionState.phoneRefusalPending = true;
+      }
+      return {
+        reply: `${firmText} Teslimat için kargo firmamızın sizi arayabilmesi adına telefon numaranız gerekiyor.`,
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'PRODUCT_INFO',
+      };
+    }
+
+    if (carrierRegistered || (refuses && sessionState.phoneRefusalPending)) {
+      await this.createInstagramManualOrderRequest(input, sessionId, sessionState, lastMessage);
+      return {
+        reply: 'Anladım efendim, durumu yetkili arkadaşlara iletiyorum.',
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: true,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'CALLBACK',
+      };
+    }
+
+    await this.patchSessionState(sessionId, { phoneRefusalPending: true });
+    sessionState.phoneRefusalPending = true;
+    return {
+      reply: 'Efendim, teslimat için kargo firmamızın sizi arayabilmesi adına telefon numaranız gerekiyor.',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
+  private configuredCargoFirmNames(settings: Record<string, unknown> | null | undefined): string[] {
+    const labels: Record<string, string> = {
+      yurtici: 'Yurtiçi Kargo',
+      mng: 'MNG Kargo',
+      aras: 'Aras Kargo',
+      surat: 'Sürat Kargo',
+      ptt: 'PTT Kargo',
+      trendyol: 'Trendyol Express',
+      dhl: 'DHL',
+    };
+    const names: string[] = [];
+    const defaultRaw = String(settings?.default_cargo_company || '').trim();
+    if (defaultRaw) {
+      const defaultLabel = labels[defaultRaw.toLowerCase()] || defaultRaw;
+      names.push(defaultLabel);
+    }
+    for (const [key, label] of Object.entries(labels)) {
+      if (settings?.[`${key}_enabled`] && !names.includes(label)) names.push(label);
+    }
+    return names;
+  }
+
+  private async createInstagramManualOrderRequest(
+    input: BrainInput,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    lastMessage: string,
+  ): Promise<void> {
+    if (sessionState.manualOrderRequested) return;
+    const products = this.normalizeUpsellProducts(sessionState.products)
+      .map((p) => `${this.formatUpsellQty(Number(p.quantity) || 0)} ${this.upsellUnitLabel(String(p.unit || 'KG'))} ${p.product_name}`)
+      .join(', ') || 'Henüz ürün bilgisi yok';
+    const address = formatAddressWithLocation(sessionState.address, sessionState.district, sessionState.city) || 'Adres henüz alınmadı';
+    const igUser = String(input.channelUserId || input.phone || sessionState.phone || '').trim() || 'Bilinmiyor';
+    const description = [
+      '[INSTAGRAM] Manuel sipariş geri dönüş talebi — müşteri telefon numarası paylaşmak istemiyor.',
+      `Müşteri: ${sessionState.customerName || 'Bilinmiyor'}`,
+      `Instagram: ${igUser}`,
+      `Ürünler: ${products}`,
+      `Adres: ${address}`,
+      `Son mesaj: ${String(lastMessage || '').slice(0, 200)}`,
+    ].join(' | ');
+    try {
+      await this.complaintProcessor.process({
+        tenantId: input.tenantId,
+        customer: { name: sessionState.customerName, phone: '' },
+        complaintType: 'manual_order',
+        complaintSeverity: 'HIGH',
+        complaintConfidence: 100,
+        description,
+        channel: 'instagram',
+        sessionId,
+      });
+    } catch (e) {
+      this.logger.warn(`Instagram manuel sipariş talebi açılamadı: ${(e as Error).message}`);
+    }
+    await this.patchSessionState(sessionId, { manualOrderRequested: true, phoneRefusalPending: false });
+    sessionState.manualOrderRequested = true;
+    sessionState.phoneRefusalPending = false;
+  }
+
   private async maybeHandleInfoOrLinkRequest(
     input: BrainInput,
     lastMessage: string,

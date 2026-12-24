@@ -34,8 +34,8 @@ export class WhatsAppGroupProvider implements OutboundChannel {
   async isConfigured(tenantId: string): Promise<boolean> {
     const groupId = await this.getGroupId(tenantId);
     if (!groupId) return false;
-    // Grup gönderimi için köprü servisi veya Cloud API anahtarı gerekiyor
-    return Boolean(this.config.get<string>('WHATSAPP_GROUP_API_URL')) || true;
+    // Meta Cloud API grup desteklemez; köprü URL'i ve grup ID'si birlikte gerekli.
+    return Boolean(this.config.get<string>('WHATSAPP_GROUP_API_URL'));
   }
 
   async send(message: OutboundMessage): Promise<OutboundSendResult> {
@@ -45,15 +45,29 @@ export class WhatsAppGroupProvider implements OutboundChannel {
     const bridgeUrl = this.config.get<string>('WHATSAPP_GROUP_API_URL');
     if (bridgeUrl) {
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const apiKey = this.config.get<string>('WHATSAPP_GROUP_API_KEY');
+        if (apiKey) headers['x-api-key'] = apiKey;
+        const timeoutMs = Number(this.config.get<string>('WHATSAPP_GROUP_API_TIMEOUT_MS')) || 15000;
         const response = await fetch(bridgeUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ groupId, message: message.body, tenantId: message.tenantId }),
+          signal: AbortSignal.timeout(timeoutMs),
         });
-        if (!response.ok) {
-          return { success: false, provider: 'whatsapp_group_bridge', error: `HTTP ${response.status}` };
+        const body = await response.json().catch(() => ({} as Record<string, unknown>));
+        if (!response.ok || body.success === false) {
+          return {
+            success: false,
+            provider: 'whatsapp_group_bridge',
+            error: String(body.error || `HTTP ${response.status}`),
+          };
         }
-        return { success: true, provider: 'whatsapp_group_bridge' };
+        return {
+          success: true,
+          provider: 'whatsapp_group_bridge',
+          providerMessageId: body.providerMessageId ? String(body.providerMessageId) : undefined,
+        };
       } catch (err) {
         this.logger.error(`WhatsApp group bridge error: ${(err as Error).message}`);
         return { success: false, provider: 'whatsapp_group_bridge', error: (err as Error).message };

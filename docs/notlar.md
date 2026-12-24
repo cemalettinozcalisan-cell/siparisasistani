@@ -58,7 +58,39 @@
 - Ayrıntılı kontrol listesi: `docs/canliya-gecis-kontrol-listesi.md`
 - Kapsamlı geçiş adımları: `docs/canliya-gecis-gerekli-adimlar.md`
 
-## 7. Son Kontrol (canlı öncesi)
+## 7. WhatsApp Grup Köprüsü (`apps/whatsapp-group-bridge`)
+
+- Meta Cloud API normal WhatsApp gruplarına mesaj gönderemez; bu yüzden ayrı bir WhatsApp Web köprüsü eklendi.
+- Köprü `apps/whatsapp-group-bridge` altında; Baileys tabanlıdır ve ayrı bir WhatsApp numarasıyla QR ile bağlanır.
+- API tarafı `WHATSAPP_GROUP_API_URL` ve `WHATSAPP_GROUP_API_KEY` ile köprüye bağlanır.
+- Köprü endpoint'leri:
+  - `POST /send` → `{ tenantId, groupId, message }` (x-api-key gerekli)
+  - `POST /pair` → `{ phoneNumber: "905xxxxxxxxx" }` (x-api-key gerekli); QR yerine telefon numarasıyla eşleştirme kodu üretir
+  - `GET /health` → bağlantı durumu
+  - `GET /groups` → bağlı WhatsApp hesabının grupları (JID + ad)
+- Telefon numarasıyla eşleştirme:
+  - PowerShell: `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3333/pair" -Headers @{ "x-api-key" = "local-dev-group-bridge-key"; "Content-Type" = "application/json" } -Body '{"phoneNumber":"905xxxxxxxxx"}'`
+  - Dönen `pairingCode` arkadaşın WhatsApp → Bağlı Cihazlar → Telefon numarasıyla bağla ekranına girilir.
+  - QR süresi/Chrome önbelleği sorunu olmadan uzaktan eşleştirme yapılabilir.
+- Panelde **Ayarlar → Bildirimler → WhatsApp Grubu** açık olmalı ve `whatsapp_group_id` alanına gerçek grup JID'si yazılmalı (davet linki değil, örn. `120363...@g.us`).
+- Köprüyü başlatma: `powershell -ExecutionPolicy Bypass -File .\scripts\run-whatsapp-group-bridge.ps1`
+- QR kodu `apps/whatsapp-group-bridge/qr.png` görseli ve `bridge.*.log` dosyasında görünür; ayrı test WhatsApp numarasıyla taranır.
+- Köprü `auth/` klasöründe oturum tutar; git'e eklenmez.
+- Test grubu oluşturulduktan sonra `/groups` çıktısından JID alınıp panele girilir; test siparişiyle `ai_events` kaydının `sent` olduğu doğrulanır.
+- **Risk:** Baileys resmi Meta Cloud API değildir (WhatsApp Web tabanlı). Ana müşteri hattı yerine ayrı numara kullanılmalı; hesap güvenliği ve WhatsApp kullanım kurallarına uyulmalı. Müşteri WhatsApp/Instagram gönderimi bu köprüden etkilenmez.
+
+### Çok esnaflı canlı yapı (canlı öncesi zorunlu)
+- Mevcut köprü **tek oturumludur**; yalnızca test/demo içindir. 30 esnaflı canlıda tek köprü hesabı kullanılmaz.
+- Canlı hedef: esnaf/tenant başına ayrı WhatsApp oturumu (`auth/<tenantId>/`), panelden kendi QR'ını bağlama, yalnızca kendi gruplarını listeleme ve seçme, çapraz tenant gönderimini engelleme.
+- Uygulama planı ve kabul kriterleri: `docs/canliya-gecis-gerekli-adimlar.md` → **13. Çok Esnaflı WhatsApp Grup Köprüsü Planı**.
+- Testte arkadaş hesabı köprü hesabı olarak kullanılacaksa:
+  - Müşteri siparişi **demo işletme Meta Cloud API numarasına** yazılır.
+  - Arkadaşın numarası yalnızca QR ile köprüye bağlanır ve test grubunda üye olur; müşteri siparişi almaz.
+  - Demo işletme API numarası normal WhatsApp grubuna eklenmez; gerekmez.
+  - Test sonunda arkadaşın cihaz bağlantısı kaldırılır.
+- Canlıda her esnaf kendi normal WhatsApp numarasını bağlar; çalışanlar yalnızca gruba eklenir, QR taramaz.
+
+## 8. Son Kontrol (canlı öncesi)
 
 - [ ] `TEST_FORCE_BIRTHDAY_ON_NEW_SESSION=false`
 - [ ] `TEXT_TEST_RESET_NO_MEMORY=false`
@@ -69,3 +101,5 @@
 - [ ] Test verileri temizlendi
 - [ ] API health `200`, web ayakta, pipeline worker LiveKit’e kayıtlı
 - [ ] WhatsApp + Instagram + telefon smoke testleri tamamlandı
+- [ ] Çok esnaflı WhatsApp grup köprüsü tamamlandı (tenant başına QR/oturum, grup seçimi, izolasyon)
+- [ ] Tek oturumlu test köprüsü canlıda kullanılmayacak; her esnaf kendi hesabıyla bağlanacak

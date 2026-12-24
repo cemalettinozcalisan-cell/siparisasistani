@@ -137,7 +137,7 @@ export class OutboundWorker implements OnModuleInit {
 
       if (!configured) {
         await this.markGroupEventFailed(row.id, tenantId, eventData, 'WHATSAPP_GROUP_NOT_CONFIGURED');
-        await this.notifySetup(tenantId, 'whatsapp_group', 'WhatsApp grubuna gönderim için grup ID tanımlanmalı (Ayarlar → WhatsApp Grubu)');
+        await this.notifySetup(tenantId, 'whatsapp_group', 'WhatsApp grubuna gönderim için grup ID ve köprü servisi (WHATSAPP_GROUP_API_URL) tanımlanmalı (Ayarlar → WhatsApp Grubu)');
         continue;
       }
 

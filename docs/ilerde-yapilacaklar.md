@@ -57,3 +57,21 @@ Deepgram ping timeout / WebSocket kopması olduğunda mevcut production logundan
 - OpenAI (`gpt-4o-transcribe`) test edilmiş alternatif; yalnızca kullanıcı talimatıyla ve yeni çağrılar için manuel geçiş.
 - 32 reconnect + DTMF/WhatsApp failure flow ileride değerlendirilecek; şu an uygulanmayacak.
 - Ayrı LiveKit test projesi (`testasistan`) alternatif testler için korunuyor; production mevcut yapıda devam ediyor.
+
+## Çok Esnaflı WhatsApp Grup Köprüsü (Canlı Öncesi)
+
+**Durum:** Planlandı / tek oturumlu test sürümü mevcut  
+**Tarih:** 2026-12-23  
+**Kapsam:** `apps/whatsapp-group-bridge`, `apps/api`, panel  
+**Karar:** Mevcut tek oturumlu köprü yalnızca test/demo içindir; 30 esnaflı canlıda tenant başına ayrı WhatsApp oturumu ve grup izolasyonu zorunludur.
+
+### Özet
+- Her esnaf kendi normal WhatsApp hesabını panelden QR ile bağlar (`auth/<tenantId>/`).
+- Esnaf yalnızca kendi gruplarını görür/seçer; `POST /send` tenantId'ye ait soketi kullanır, başka tenant grubuna gönderim reddedilir.
+- Panelde QR başlat/durum/grupları getir/grup seç/logout akışı eklenir.
+- Müşteriye ait Meta Cloud API numarası köprüye bağlanmaz; köprü ayrı normal WhatsApp hesabıdır.
+- Baileys resmi Meta API değildir; hesap kısıtlanma riski ve oturum güvenliği için ayrı numara, şifreli/erişim kontrollü auth klasörü ve runbook gerekir.
+
+### Ayrıntılı plan
+- `docs/canliya-gecis-gerekli-adimlar.md` → **13. Çok Esnaflı WhatsApp Grup Köprüsü Planı**
+- `docs/notlar.md` → **7. WhatsApp Grup Köprüsü / Çok esnaflı canlı yapı**

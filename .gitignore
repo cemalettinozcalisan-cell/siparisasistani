@@ -10,3 +10,5 @@ dist/
 Thumbs.db
 *.tsbuildinfo
 apps/api/backups/
+apps/whatsapp-group-bridge/auth/
+apps/whatsapp-group-bridge/qr.png

@@ -450,3 +450,76 @@ Bu plan, dokümanın başındaki **“Başlangıç: Ölçüm Altyapısı Uygulam
 6. Faz M5 — Sipariş doğruluk örneklemi
 7. Faz M6 — Günlük pilot raporu ve alarmlar
 8. Faz M7 — 4 esnaf pilotu ve 20 esnaf ölçek testi
+
+---
+
+## 13. Çok Esnaflı WhatsApp Grup Köprüsü Planı (Canlı Öncesi Zorunlu)
+
+### 13.1 Mevcut durum ve neden yetersiz?
+- Şu an `apps/whatsapp-group-bridge` **tek oturumlu** çalışır:
+  - Tek `BRIDGE_AUTH_DIR` ve tek WhatsApp Web bağlantısı vardır.
+  - API tek `WHATSAPP_GROUP_API_URL` kullanır.
+  - Panelde yalnızca tenant bazlı `tenant_settings.whatsapp_group_id` alanı vardır.
+- Bu yapı demo/test için yeterlidir; ancak 30 esnaflı canlıda uygun değildir:
+  - Tek köprü hesabının 30 ayrı gruba üye olması gerekir.
+  - Bir esnafın grubu ile diğerinin grubu aynı WhatsApp hesabı üzerinden yönetilir; tenant izolasyonu ve hesap güvenliği zayıflar.
+  - Bir hesabın kısıtlanması tüm esnafların grup bildirimini etkiler.
+- Meta Cloud API normal WhatsApp gruplarına gönderim desteklemez; köprü zorunludur (Baileys/WhatsApp Web).
+
+### 13.2 Hedef mimari
+Her esnaf (tenant) kendi WhatsApp hesabı ve kendi grubuyla izole çalışmalı:
+
+- **Merkezi çok oturumlu köprü (önerilen):**
+  - `apps/whatsapp-group-bridge` içinde `tenantId` başına ayrı Baileys oturumu ve ayrı `auth/<tenantId>/` klasörü.
+  - Bellekte `Map<tenantId, WASocket>`; her oturum kendi QR/bağlantı durumunu yönetir.
+  - Bir oturumun kopması diğer esnafların oturumunu etkilemez.
+- **Alternatif:** Esnaf başına ayrı köprü servisi/instance; API tenant ayarındaki köprü URL'sine gönderir. Operasyon yükü daha fazladır; pilot sonrası değerlendirilir.
+- **Esnaf hesabı:** Her esnaf kendi normal WhatsApp numarasını panelden QR ile bağlar; müşteriye ait Meta Cloud API numarası köprüye bağlanmaz.
+- **Grup üyeliği:** Esnafın köprü hesabı kendi bildirim grubunda üye olmalıdır; çalışanlar/ortaklar gruba eklenir. Bir esnafın köprü hesabı başka esnafın grubuna eklenmez.
+- **Grup seçimi:** Esnaf panelde QR bağlantısı sonrası kendi gruplarını listeden seçer; `...@g.us` JID'si otomatik kaydedilir. Manuel JID girişi yalnızca yedek/admin seçeneği olarak kalır.
+
+### 13.3 Planlanan endpoint/DB/panel değişiklikleri
+- Bridge:
+  - `POST /sessions/:tenantId/connect` → o esnaf için QR/oturum başlatır.
+  - `GET /sessions/:tenantId/status` → bağlantı durumu (`connected`, `qr_required`, hata).
+  - `GET /sessions/:tenantId/groups` → yalnız o esnaf hesabının grupları (JID + ad).
+  - `POST /sessions/:tenantId/logout` → esnafın oturumunu kapatır, auth klasörünü temizler.
+  - `POST /send` → `{ tenantId, groupId, message }`; tenantId'ye ait soketle gönderir; başka tenant soketi kullanmaz.
+  - API key/tenant yetkilendirmesi; yanıtlarda PII/secret döndürülmez.
+- Vault/DB:
+  - `tenant_settings`: `whatsapp_group_enabled`, `whatsapp_group_id` yanında `whatsapp_bridge_status`, `whatsapp_bridge_connected_at`, `whatsapp_bridge_last_error`, `whatsapp_group_name` gibi durum alanları (şifre/token saklanmaz).
+  - Bridge oturumları kalıcı diskte ayrı klasörlerde; yedekleme/şifreleme ve erişim kontrolü.
+- API:
+  - `WhatsAppGroupProvider` tenant bazlı durum/URL çözümü; oturum yoksa net hata (`WHATSAPP_GROUP_SESSION_NOT_CONNECTED`).
+  - Panel için API endpoint'leri: QR başlat, durum, grupları listele, seçili grubu kaydet, logout.
+- Panel:
+  - **Ayarlar → Bildirimler → WhatsApp Grubu** altında "QR ile Bağlan", "Durum", "Grupları Getir" ve grup seçici.
+  - Esnaf yalnızca kendi hesabının gruplarını görebilir; başka tenant grubu listelenmez.
+- Zamanlayıcı/operasyon:
+  - Oturum başına yeniden bağlanma, QR yenileme, hata logu; health alanı.
+  - 30+ oturum için bellek/CPU/disk kapasite testi; oturum sayısı ve disk kullanımı izleme.
+  - Esnaf ayrıldığında logout/auth temizliği ve panelden erişim kaldırma.
+
+### 13.4 Güvenlik ve riskler
+- Baileys resmi Meta Cloud API değildir; WhatsApp Web tabanlıdır. Hesap kısıtlanma/ban riski vardır.
+- Her esnaf için ayrı WhatsApp numarası/hesabı kullanılmalı; ana müşteri hattı veya başka esnafın hesabı köprüye bağlanmamalı.
+- Testte arkadaş hesabı kullanılacaksa yalnızca test grubu ve açık rıza ile; test sonunda cihaz bağlantısı kaldırılmalı.
+- Auth klasörleri git'e eklenmez; diskte yalnızca yetkili servis erişebilmeli; yedekler şifreli tutulmalı.
+- Grup bildirimleri müşteri adı/adresi gibi kişisel veri içerebilir; sadece esnafın kendi ekibiyle paylaşılır, KVKK/retention kurallarına uyulur.
+- Bir tenant'ın `groupId`'si ile başka tenant oturumu üzerinden gönderim yapılmasını engelleyen testler zorunlu.
+
+### 13.5 Uygulama fazları
+- **Faz A (tamamlandı):** Tek oturumlu test köprüsü, QR + `/groups` + `/send` + API provider.
+- **Faz B (canlı öncesi):** Çok oturumlu köprü, tenant bazlı auth/QR/status/groups/logout, API panel endpoint'leri, grup seçici.
+- **Faz C (pilot):** 4 esnafla QR bağlama, grup seçimi, izolasyon ve reconnect testi; yedekleme/rollback tatbikatı.
+- **Faz D (ölçek):** 20-30 esnaf oturum yükü, disk/CPU izleme, kısıtlanma/ yeniden bağlanma runbook'u.
+
+### 13.6 Kabul kriterleri
+- [ ] Her esnaf yalnızca kendi QR'ı ile kendi hesabını bağlayabiliyor.
+- [ ] Bir esnafın `/groups` çıktısında başka esnafın grubu görünmüyor.
+- [ ] `POST /send` yalnızca aynı tenant oturumunu kullanıyor; çapraz tenant gönderimi reddediliyor.
+- [ ] Bir oturumun bağlantısı kesildiğinde diğer oturumlar etkilenmiyor.
+- [ ] QR yenileme, reconnect, logout ve auth temizliği çalışıyor.
+- [ ] API key/secret ve auth klasörleri git'e girmiyor; loglarda secret/PII yok.
+- [ ] Pilot esnaflarda sipariş → grup bildirimi smoke testi başarılı; `ai_events` durumu `sent`.
+- [ ] Bu maddeler tamamlanmadan 30 esnaflı canlı grup bildirimi açılmıyor.
