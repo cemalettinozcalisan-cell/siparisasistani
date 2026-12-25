@@ -5,6 +5,7 @@ import { TenantGuard } from '../auth/tenant.guard';
 import { Roles } from '../auth/roles.decorator';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { normalizeTrPhone } from '../common/phone';
+import { humanizeOrderFields } from '../common/order-update-labels';
 import { OrderEngineService } from '../order-engine/order-engine.service';
 import type { AiOrderInput, OrderChannel, PaymentMethod } from '@siparis/types';
 
@@ -220,7 +221,7 @@ export class OrdersListController {
         notes: typeof body.customer_note === 'string' ? body.customer_note : undefined,
       };
       try {
-        await this.orderEngine.updateOrder(id, input, tenantId);
+        await this.orderEngine.updateOrder(id, input, tenantId, { emitEvent: false });
       } catch (e) {
         const message = (e as Error).message;
         if (message === 'ORDER_NOT_UPDATABLE') throw new BadRequestException('Kargoya verilmiş/teslim edilmiş sipariş düzenlenemez.');
@@ -313,6 +314,7 @@ export class OrdersListController {
     }
     if (data) {
       const changedFields = Object.keys(body).filter((k) => k !== 'tenant_id' && k !== 'id');
+      const changedFieldLabels = humanizeOrderFields(changedFields);
       this.eventBus.emit(
         SystemEvents.ORDER_UPDATED,
         tenantId,
@@ -325,7 +327,7 @@ export class OrdersListController {
           district: (data as any).customer_district || '',
           totalPrice: (data as any).total_price,
           changedFields,
-          changeSummary: `Panelden güncellendi: ${changedFields.join(', ')}`,
+          changeSummary: `Panelden güncellendi: ${changedFieldLabels.join(', ')}`,
           changeKey: `panel:${changedFields.join(',')}:${Math.floor(Date.now() / 60000)}`,
           description: `#${(data as any).order_number} - ${(data as any).customer_name || ''} - Panelden güncellendi`,
         },

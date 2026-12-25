@@ -217,7 +217,12 @@ export class OrderEngineService {
    * Onaylanmış bir siparişi günceller (ürün/miktar/ödeme/not değişikliği).
    * Kalemleri yeniden yazar, toplamı yeniden hesaplar ve ORDER_UPDATED yayar.
    */
-  async updateOrder(orderId: string, input: AiOrderInput, tenantId: string): Promise<OrderResult> {
+  async updateOrder(
+    orderId: string,
+    input: AiOrderInput,
+    tenantId: string,
+    options: { emitEvent?: boolean } = {},
+  ): Promise<OrderResult> {
     // Kargoya verilmiş/teslim edilmiş/iptal sipariş güncellenemez.
     const { data: currentOrder } = await this.supabase.db
       .from('orders')
@@ -352,26 +357,28 @@ export class OrderEngineService {
       change_summary: changeSummary,
     });
 
-    this.eventBus.emit(SystemEvents.ORDER_UPDATED, tenantId, {
-      entityType: 'order',
-      orderId,
-      orderNumber,
-      totalPrice,
-      paymentMethod: newPayment,
-      paymentStatus: String(old.payment_status || ''),
-      productCount: input.products.length,
-      customerName: newName,
-      city: newCity,
-      district: newDistrict,
-      address: newAddress,
-      notes: customerNote || '',
-      items: input.products.map((p) => ({ name: p.product_name, quantity: p.quantity, unit: p.unit })),
-      channel: input.channel,
-      changeSummary,
-      changedFields,
-      changeKey,
-      description: `#${orderNumber} - ${newName} - ${changeSummary} - ${totalPrice.toLocaleString('tr-TR')} TL`,
-    }, orderId);
+    if (options.emitEvent !== false) {
+      this.eventBus.emit(SystemEvents.ORDER_UPDATED, tenantId, {
+        entityType: 'order',
+        orderId,
+        orderNumber,
+        totalPrice,
+        paymentMethod: newPayment,
+        paymentStatus: String(old.payment_status || ''),
+        productCount: input.products.length,
+        customerName: newName,
+        city: newCity,
+        district: newDistrict,
+        address: newAddress,
+        notes: customerNote || '',
+        items: input.products.map((p) => ({ name: p.product_name, quantity: p.quantity, unit: p.unit })),
+        channel: input.channel,
+        changeSummary,
+        changedFields,
+        changeKey,
+        description: `#${orderNumber} - ${newName} - ${changeSummary} - ${totalPrice.toLocaleString('tr-TR')} TL`,
+      }, orderId);
+    }
 
     return {
       order_id: orderId,

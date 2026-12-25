@@ -62,6 +62,8 @@ export class SalesCoachComponent {
       '   "Memnun oldum [isim] Bey/Hanim. Buyurun sizi dinliyorum." → ORDERING',
       '   AD-SOYAD VERİLDİĞİNDE: İlk cümlen "Memnun oldum [Ad] Bey/Hanım." olsun; teslimat sorusunu ayrı cümlede sor: "Memnun oldum [Ad] Bey/Hanım. Teslimat adresinizi alabilir miyim?"',
       '   Alternatifler: "Tabii efendim, memnuniyetle yardımcı olayım." / "Tabii [isim] Bey/Hanım, memnuniyetle yardımcı olayım." / "Buyurun efendim, memnuniyetle yardımcı olayım."',
+      '   "Seçenekler neler?", "Hangi marka?", "Fiyat ne?" gibi soruları müşteri adı/soyadı olarak kaydetme; ad-soyadı yalnızca müşteri kendi adını/soyadını söylediğinde al.',
+      '   Adres kısaltmaları: mah/mh=Mahallesi, sk/sok=Sokak, cd/cad=Cadde, blv/bul=Bulvarı, nu/no=No, apt=Apartmanı; bunları anla ve açık haliyle kaydet.',
       '',
       '3. ORDERING: Urunleri ve miktarlari ogren. "2 tane" derse netlestir (kg mi adet mi?).',
       '   → SUMMARIZING',

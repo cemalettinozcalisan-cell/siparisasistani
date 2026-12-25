@@ -81,7 +81,28 @@ const STATUS_LABELS: Record<string, string> = {
   COMPLETED: 'Tamamlandı', FAILED: 'Başarısız', TIMEOUT: 'Zaman Aşımı',
   HUMAN_TRANSFER: 'Yetkiliye Aktarıldı', AI_SPEAKING: 'AI Konuşuyor',
   RINGING: 'Çalıyor', ANSWERED: 'Cevaplandı',
+  NO_CONFIRM: 'Onay Bekliyor', NO_CONFIRMED: 'Onay Bekliyor', NO_CONFIRMATION: 'Onay Bekliyor',
+  ABANDONED: 'Terk Edildi', ACTIVE: 'Aktif',
 };
+
+function statusLabel(status: unknown): string {
+  const raw = String(status || '').trim();
+  if (!raw) return 'Bilinmiyor';
+  return STATUS_LABELS[raw] || STATUS_LABELS[raw.toUpperCase()] || STATUS_LABELS[raw.toLowerCase()] || 'Bilinmiyor';
+}
+
+function statusBadgeClass(status: unknown): string {
+  const key = String(status || '').trim().toLowerCase();
+  if (key === 'completed') return 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300';
+  if (key === 'failed' || key === 'timeout') return 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300';
+  if (key === 'no_confirm' || key === 'no_confirmed' || key === 'no_confirmation' || key === 'abandoned') {
+    return 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300';
+  }
+  if (key === 'active' || key === 'human_transfer' || key === 'ai_speaking' || key === 'ringing' || key === 'answered') {
+    return 'bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300';
+  }
+  return 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400';
+}
 
 function formatDuration(sec: number) {
   const m = Math.floor(sec / 60);
@@ -465,8 +486,8 @@ function CallsContent() {
                   {summary?.shortSummary && <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 line-clamp-1">{summary.shortSummary}</p>}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${conv.status === 'COMPLETED' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300' : conv.status === 'FAILED' ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300' : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400'}`}>
-                    {STATUS_LABELS[conv.status] || conv.status}
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${statusBadgeClass(conv.status)}`}>
+                    {statusLabel(conv.status)}
                   </span>
                   {isExpanded ? <ChevronUp size={16} className="text-slate-400" /> : <ChevronDown size={16} className="text-slate-400" />}
                 </div>

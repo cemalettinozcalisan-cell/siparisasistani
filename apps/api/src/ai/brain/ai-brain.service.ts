@@ -29,7 +29,7 @@ import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../..
 import { foldTr, isDekontSent } from '../../common/text-normalize';
 import { normalizeWebsiteUrl } from '../../common/website';
 import { customerSalutation, inferCustomerGender } from '../../common/customer-salutation';
-import { addressMissingPrompt, addressUnknownNote, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
+import { addressMissingPrompt, addressUnknownNote, expandAddressAbbreviations, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
 
 export interface BrainInput {
   tenantId: string;
@@ -123,7 +123,12 @@ interface BrainSessionState {
   savedAddressRejected?: boolean;
   phoneRefusalPending?: boolean;
   manualOrderRequested?: boolean;
+  birthdayDeclined?: boolean;
+  qrPaymentRequested?: boolean;
 }
+
+const QR_PAYMENT_NOTE = 'Müşteri QR ile ödeme talebinde bulundu.';
+const QR_PAYMENT_REPLY = 'Efendim bu konuda maalesef bir bilgim yok. Kargo firmaları bazen QR ile ödeme alabiliyor. Talebinizi not olarak ekledim.';
 
 const NAME_TOKEN_REGEX = /^[A-Za-zÇĞİÖŞÜçğıöşü]+(?:['’\-][A-Za-zÇĞİÖŞÜçğıöşü]+)?$/;
 const SALUTATION_WORDS = new Set(['bey', 'hanim', 'hanım', 'efendim']);
@@ -142,6 +147,8 @@ const NAME_STOP_WORDS = new Set([
   'tamam', 'tamamdir', 'tamamdır', 'evet', 'hayir', 'hayır', 'yok', 'var', 'mi', 'mu', 'musun',
   'misin', 'miyim', 'icin', 'için', 'bir', 'bu', 'su', 'şu', 've', 'ile', 'ama', 'cok', 'çok',
   'daha', 'en', 'de', 'da', 'ki', 'bey', 'hanim', 'hanım', 'efendim', 'degil', 'değil',
+  'secenek', 'seçenek', 'secenekler', 'seçenekler', 'neler', 'cesit', 'çeşit', 'cesitler', 'çeşitler',
+  'liste', 'listesi', 'bilgi', 'bilgiler', 'fiyatlar', 'soru', 'sorular', 'katalog', 'marka',
 ]);
 
 function foldNameKey(value: string): string {
@@ -565,6 +572,16 @@ export class AiBrainService {
     const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
     if (pendingIbanReply) return pendingIbanReply;
 
+    const qrPaymentReply = await this.maybeHandleQrPaymentRequest(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      orderContextId,
+      duplicateWarning,
+    );
+    if (qrPaymentReply) return qrPaymentReply;
+
     const infoOrLinkReply = await this.maybeHandleInfoOrLinkRequest(
       input,
       lastMessage,
@@ -654,7 +671,8 @@ export class AiBrainService {
 
     const systemPrompt = await this.promptEngine.buildSystemPrompt(promptCtx);
     const outputFormat = this.promptEngine.getOutputFormat();
-    const fullPrompt = [systemPrompt, '', outputFormat].join('\n');
+    const draftStatePrompt = this.buildDraftStatePrompt(sessionState);
+    const fullPrompt = [systemPrompt, draftStatePrompt, '', outputFormat].filter(Boolean).join('\n');
 
     // Step 6: AI Call (failover)
     const provider = this.aiFactory.getProvider(settings?.aiProvider || undefined);
@@ -785,7 +803,9 @@ export class AiBrainService {
     const paymentGroupForState = paymentResolution.group;
     // AI bazen optional alanlari `null` dondurur; validator `undefined` bekler. Temizle.
     const rawCustomer = (parsed.customer || {}) as Record<string, unknown>;
-    const address = String(parsed.address || rawCustomer.address || sessionState.address || '').trim();
+    const address = expandAddressAbbreviations(
+      String(parsed.address || rawCustomer.address || sessionState.address || '').trim(),
+    );
     const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || sessionState.city || '').trim();
     const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || sessionState.district || '').trim();
     const companyName = String(rawCustomer.company_name || rawCustomer.companyName || sessionState.companyName || '').trim();
@@ -933,17 +953,38 @@ export class AiBrainService {
       if (effectiveName) sessionState.customerName = effectiveName;
     }
 
-    const savedAddressReply = await this.maybePromptSavedAddress(
+    const preliminaryProductsChanged = !!(parsed.products?.length)
+      && this.productsFingerprint(parsed.products || []) !== previousProductFingerprint;
+    const preliminaryQuantityMissing = this.hasMissingProductQuantity(parsed.products || []);
+    const preliminaryFreeShippingOffer = preliminaryQuantityMissing ? null : await this.maybeBuildPreNameFreeShippingOffer({
       input,
-      parsed.products || [],
-      address,
-      effectiveName,
-      sessionState,
       sessionId,
-      duplicateWarning,
-      nameJustCompleted,
-    );
-    if (savedAddressReply) return savedAddressReply;
+      sessionState,
+      products: parsed.products || [],
+      confirmed: !!parsed.confirmed,
+      settings,
+      orderContextId,
+      productsChanged: preliminaryProductsChanged,
+      productBlocked: false,
+      infoRequest,
+      closingMessage: false,
+    });
+    if (preliminaryFreeShippingOffer) {
+      parsed.confirmed = false;
+      parsed.reply = preliminaryFreeShippingOffer;
+    } else if (!preliminaryQuantityMissing) {
+      const savedAddressReply = await this.maybePromptSavedAddress(
+        input,
+        parsed.products || [],
+        address,
+        effectiveName,
+        sessionState,
+        sessionId,
+        duplicateWarning,
+        nameJustCompleted,
+      );
+      if (savedAddressReply) return savedAddressReply;
+    }
 
     const missingAddress = missingAddressParts(address, city, district, {
       lastMessage,
@@ -955,6 +996,7 @@ export class AiBrainService {
     });
     const addressComplete = !!address && missingAddress.length === 0;
     const orderFlow = !!(parsed.products?.length || wantsNew || wantsUpdate || updateRequest);
+    const quantityMissing = orderFlow && this.hasMissingProductQuantity(parsed.products || []);
     const foldedLastMessage = foldTr(lastMessage);
     const questionInMessage = /\?|(ne\s*zaman|nasil|nas\u0131l|ne\s*kadar|nerede|hangi|miyim|misin|m\u0131s\u0131n|musun|m\u00fcs\u00fcn)|\b(mi|mu|m\u00fc)\b/i.test(foldedLastMessage);
     const birthdayInMessage = /(do[g\u011f]um|birthday)/i.test(foldedLastMessage);
@@ -992,7 +1034,7 @@ export class AiBrainService {
         : 'Anlayamad\u0131m efendim, nas\u0131l yard\u0131mc\u0131 olabilirim?';
     }
     const completeName = this.isCompleteCustomerName(effectiveName);
-    const nameMissing = orderFlow && !completeName && !closingMessage && !infoRequest;
+    const nameMissing = orderFlow && !completeName && !closingMessage && !infoRequest && !quantityMissing;
     if (nameMissing) {
       parsed.confirmed = false;
       const lastAskedName = /(ad[ıi]n[ıi]z[ıi].*soyad[ıi]n[ıi]z[ıi]|ad[ıi]n[ıi]z[ıi]\s+ve\s+soyad[ıi]n[ıi]z[ıi])/i.test(lastAssistantText);
@@ -1000,7 +1042,7 @@ export class AiBrainService {
         ? 'Soyadınızı da alabilir miyim?'
         : 'Siparişi tamamlayabilmem için adınızı ve soyadınızı öğrenebilir miyim?';
     }
-    const addressBlocked = orderFlow && completeName && !nameMissing && !addressComplete && !closingMessage && !infoRequest;
+    const addressBlocked = orderFlow && completeName && !nameMissing && !addressComplete && !closingMessage && !infoRequest && !quantityMissing;
     if (addressBlocked) {
       parsed.confirmed = false;
       const gap = address ? addressMissingPrompt(missingAddress) : '';
@@ -1019,6 +1061,7 @@ export class AiBrainService {
       !nameMissing &&
       !infoRequest &&
       !addressBlocked &&
+      !quantityMissing &&
       completeName &&
       !effectivePhone;
     if (instagramPhoneMissing) {
@@ -1071,6 +1114,11 @@ export class AiBrainService {
     }
     const productsChanged = !productBlocked
       && this.productsFingerprint(parsed.products || []) !== previousProductFingerprint;
+    if (productBlocked && preliminaryFreeShippingOffer) {
+      await this.patchSessionState(sessionId, { upsellPending: undefined, freeShippingUpsellSuggested: false });
+      sessionState.upsellPending = undefined;
+      sessionState.freeShippingUpsellSuggested = false;
+    }
 
     // Kargo/toplamı yalnızca özet/onay/sipariş sonucu veya açık fiyat sorusunda göster.
     // Ürün ekleme ve adres sorularında her cevaba kargo/toplam ekleme.
@@ -1103,9 +1151,14 @@ export class AiBrainService {
       this.logger.warn(`Pricing summary failed: ${(e as Error).message}`);
     }
 
+    if (preliminaryFreeShippingOffer && !productBlocked && !closingMessage && !infoRequest) {
+      parsed.confirmed = false;
+      parsed.reply = preliminaryFreeShippingOffer;
+    }
+
     // Metin kanallarında ürün/miktar seçildikten hemen sonra, isim/adres
     // sormadan önce kampanya/ücretsiz kargo teklifini deterministik sun.
-    const freeShippingOfferReply = await this.maybeBuildPreNameFreeShippingOffer({
+    const freeShippingOfferReply = quantityMissing ? null : await this.maybeBuildPreNameFreeShippingOffer({
       input,
       sessionId,
       sessionState,
@@ -1281,6 +1334,9 @@ export class AiBrainService {
           .update({ customer_note: lastMessage })
           .eq('id', targetOrderId);
       }
+      if (sessionState.qrPaymentRequested) {
+        await this.appendOrderCustomerNote(targetOrderId, QR_PAYMENT_NOTE);
+      }
 
       // Sipariş sonrası değişiklik: onaylı ve geçerliyse mevcut siparişle farkı kontrol et.
       if (parsed.confirmed && normalizedPayment && validation.valid && !addressBlocked && !infoRequest && !productBlocked) {
@@ -1392,6 +1448,7 @@ export class AiBrainService {
       !addressBlocked &&
       !closingMessage &&
       !infoRequest &&
+      !quantityMissing &&
       orderFlow &&
       addressComplete &&
       (paymentResolution.status === 'disabled_link' ||
@@ -1408,9 +1465,45 @@ export class AiBrainService {
       );
     }
 
+    const confirmationReadyBase =
+      completeName &&
+      addressComplete &&
+      !paymentBlocked &&
+      !closingMessage &&
+      !quantityMissing &&
+      orderFlow &&
+      !!normalizedPayment &&
+      (!orderContextId || wantsNew) &&
+      !parsed.confirmed &&
+      !productBlocked;
+    const correctionCue = /(olacakti|olacaktı|yanlis|yanlış|duzelt|düzelt|aslinda|aslında|demistim|demiştim)/i.test(lastMessage);
+    if (confirmationReadyBase && parsed.reply && (infoRequest || correctionCue)) {
+      let reply = String(parsed.reply).trim();
+      if (correctionCue && !/(kusura bakmayın|kusura bakmayin|özür|ozur)/i.test(reply)) {
+        reply = `Kusura bakmayın efendim, yanlış yazmışım; düzelttim.\n${reply}`;
+      }
+      if (!/(siparişinizi onaylıyor musunuz|siparişi oluşturalım mı|onaylıyor musunuz)/i.test(reply)) {
+        reply += '\n\nSiparişinizi onaylıyor musunuz?';
+      }
+      return {
+        reply,
+        confidence: parsed.confidence || 0,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        providerUsed,
+        ...routingFields,
+        complaintCreated,
+      };
+    }
+
     const readyButUnconfirmed =
       !addressBlocked &&
       !nameMissing &&
+      !quantityMissing &&
       completeName &&
       !paymentBlocked &&
       !closingMessage &&
@@ -1473,11 +1566,28 @@ export class AiBrainService {
         complaintCreated,
       };
     }
+    if (infoRequest && !confirmationReadyBase && !closingMessage && orderFlow && parsed.reply && !sessionState.upsellPending && !productBlocked) {
+      const existing = String(parsed.reply).trim();
+      let suffix = '';
+      if (!completeName) {
+        suffix = 'Siparişi tamamlayabilmem için adınızı ve soyadınızı öğrenebilir miyim?';
+      } else if (!addressComplete) {
+        suffix = address
+          ? `Adresinizi tamamlayalım: ${addressMissingPrompt(missingAddress)}`
+          : 'Teslimat adresinizi alabilir miyim? Mahalle, sokak, apartman/işyeri, kapı no, ilçe ve il bilgilerini birlikte yazabilirsiniz.';
+      } else if (!normalizedPayment) {
+        suffix = 'Ödeme yönteminizi öğrenebilir miyim? Havale/EFT ile mi, kapıda ödeme ile mi?';
+      }
+      if (suffix && !/(adınızı|adınız|soyadınız|soyadınızı|adres|teslimat|ödeme yönteminizi|odeme yonteminizi)/i.test(existing)) {
+        parsed.reply = `${existing}\n\n${suffix}`;
+      }
+    }
+
     const onlyConfirmationMissing =
       !validation.valid &&
       validation.errors.length > 0 &&
       validation.errors.every((err) => /confirmed|onaylanmad/i.test(err));
-    if (onlyConfirmationMissing && !orderContextId && !nameMissing && completeName && !parsed.confirmed && !addressBlocked && !paymentBlocked && !readyButUnconfirmed && !infoRequest && addressComplete && !!normalizedPayment) {
+    if (onlyConfirmationMissing && !quantityMissing && !orderContextId && !nameMissing && completeName && !parsed.confirmed && !addressBlocked && !paymentBlocked && !readyButUnconfirmed && !infoRequest && addressComplete && !!normalizedPayment) {
       return {
         reply: 'Bilgileriniz tamam. Siparişinizi onaylıyor musunuz?',
         confidence: parsed.confidence || 0,
@@ -1527,6 +1637,12 @@ export class AiBrainService {
       try {
         const orderInput = this.parser.toOrderInput(parsed, input.channel);
         orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
+        if (sessionState.qrPaymentRequested) {
+          const existingNote = String(orderInput.notes || '').trim();
+          if (!existingNote.includes(QR_PAYMENT_NOTE)) {
+            orderInput.notes = [existingNote, QR_PAYMENT_NOTE].filter(Boolean).join(' ');
+          }
+        }
         const order = await this.orderEngine.process(orderInput, input.tenantId);
 
         await this.endSession(sessionId, 'completed');
@@ -2389,7 +2505,27 @@ export class AiBrainService {
     const text = String(message || '').toLocaleLowerCase('tr-TR');
     if (text.includes('?') && !/(onayl|tamam|evet|kabul|olur)/i.test(text)) return true;
     if (/(muyum|miyim|mısınız|misiniz|mümkün|yapabiliyor|alabilir)/i.test(text)) return true;
+    if (/(indirim|iskonto|kampanya|promosyon|komisyon|ek\s*ücret|ek\s*ucret|masraf)/i.test(text)) return true;
+    if (/(dana\s+eti|kuzu\s+eti|manda\s+eti|tavuk\s+eti|hindi\s+eti|keçi\s+eti|eti\s+mi|etinden|\bet\s+mi\b|hangi\s+et|içinde[^.!?\n]*et)/i.test(text)) return true;
     return /(içeri|icerik|içindekiler|nedir|neler|hangileri|fiyat|kaç para|kac para|ne kadar|adresiniz|dükkan|dukkan|mağaza|magaza|gelip|gelmek|hazırla|hazirla|şikayet|sikayet|talep|iade|var mı|yok mu|dana mı|tavuk mu|hindi mi|keçi mi|manda mı|acılı mı|acısız mı|kargo|takip|durum)/i.test(text);
+  }
+
+  private buildDraftStatePrompt(state: BrainSessionState): string {
+    const products = this.normalizeUpsellProducts(state.products);
+    const lines: string[] = [];
+    if (products.length) {
+      lines.push(`Ürünler: ${products.map((p) => `${p.quantity} ${String(p.unit || 'KG').toLowerCase()} ${p.product_name}`).join(', ')}`);
+    }
+    if (state.customerName) lines.push(`Müşteri adı: ${state.customerName}`);
+    const addr = formatAddressWithLocation(state.address, state.district, state.city);
+    if (addr) lines.push(`Adres: ${addr}`);
+    if (state.payment) lines.push(`Ödeme: ${state.payment}`);
+    if (!lines.length) return '';
+    return [
+      '[AKTİF SİPARİŞ TASLAĞI — GÜNCEL DURUM]',
+      ...lines,
+      'Bu taslak günceldir. Geçmiş mesajlardaki eski ürün/miktar bilgisini bu taslağın önüne geçirme; bilgi sorusu cevaplarında bu taslağı değiştirme.',
+    ].join('\n');
   }
 
   private detectState(messages: { role: string; content: string }[]): string {
@@ -2518,13 +2654,20 @@ export class AiBrainService {
    * İsim, adres, ödeme, doğum günü veya yan soru turlarında LLM'in geçmişten
    * tekrar ettiği ürün listesi oturumdaki güncel ürünleri ezmemeli.
    */
+  private hasMissingProductQuantity(products: { quantity?: number }[]): boolean {
+    return products.some((product) => !(Number(product.quantity) > 0));
+  }
+
   private messageMayChangeProducts(message: string): boolean {
     const folded = foldTr(message);
     if (!folded) return false;
-    if (/\b(kg|kilo|kilogram|gram|gr|adet|tane|paket|sap|bag|kangal|koli|tepsi|palet)\b/.test(folded)) {
+    const hasExplicitQuantity = /\d+(?:[.,]\d+)?\s*(kg|kilo|kilogram|gram|gr|adet|tane|paket|sap|bag|kangal|koli|tepsi|palet)\b/.test(folded);
+    if (hasExplicitQuantity) return true;
+    if (/(ekle|ekleyelim|ilave|azalt|cikar|cikaralim|artir|arttir|guncelle|degistir)/.test(folded)) {
       return true;
     }
-    if (/(ekle|ekleyelim|ilave|azalt|cikar|cikaralim|artir|arttir|guncelle|degistir)/.test(folded)) {
+    if (this.isInfoRequest({}, message)) return false;
+    if (/\b(kg|kilo|kilogram|gram|gr|adet|tane|paket|sap|bag|kangal|koli|tepsi|palet)\b/.test(folded)) {
       return true;
     }
     return /\b(sucuk|pastirma|kavurma|peynir|kaymak|yumurta|pilic|dana|parmak|klasik|normal|acisiz|acili)\b/.test(folded);
@@ -3048,6 +3191,64 @@ export class AiBrainService {
     sessionState.phoneRefusalPending = false;
   }
 
+  private async appendOrderCustomerNote(orderId: string, note: string): Promise<void> {
+    try {
+      const { data } = await this.supabase.db
+        .from('orders')
+        .select('customer_note')
+        .eq('id', orderId)
+        .maybeSingle();
+      const current = String((data as Record<string, unknown> | null)?.customer_note || '').trim();
+      if (current.includes(note)) return;
+      await this.supabase.db
+        .from('orders')
+        .update({ customer_note: [current, note].filter(Boolean).join(' ') })
+        .eq('id', orderId);
+    } catch (e) {
+      this.logger.warn(`Sipariş notu kaydedilemedi: ${(e as Error).message}`);
+    }
+  }
+
+  private isQrPaymentQuestion(message: string): boolean {
+    const folded = foldTr(message);
+    const token = /(^|[^a-z0-9])(qr|kare\s*kod\w*)(?=$|[^a-z0-9])/gi;
+    const paymentOrQuestion = /^(?:(?:kodu?|kodunu|kodunuz|kodunuzu|kodlu)\s+)?(?:(?:ile|den|dan|uzerinden|kullanarak|seklinde|uzerine)\s+)?(?:odeme\w*|ode\w*|pay\w*|taksit\w*|kart\w*|nakit\w*|kapida\w*|havale\w*|pos\w*|link\w*|yap\w*|kullan\w*|kabul\w*|gecerli\w*|mumkun\w*|var\s*mi|varmi|muyum|miyim|muyuz|miyiz|olur\s*mu|olurmu|istiyorum)/i;
+    let match: RegExpExecArray | null;
+    while ((match = token.exec(folded)) !== null) {
+      const end = match.index + match[0].length;
+      const tail = folded.slice(end).replace(/^[^a-z0-9]+/i, '');
+      if (paymentOrQuestion.test(tail)) return true;
+    }
+    return false;
+  }
+
+  private async maybeHandleQrPaymentRequest(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    existingOrderId?: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel === 'phone') return null;
+    if (!this.isQrPaymentQuestion(lastMessage)) return null;
+
+    await this.patchSessionState(sessionId, { qrPaymentRequested: true });
+    sessionState.qrPaymentRequested = true;
+    if (existingOrderId) await this.appendOrderCustomerNote(existingOrderId, QR_PAYMENT_NOTE);
+    return {
+      reply: QR_PAYMENT_REPLY,
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
   private async maybeHandleInfoOrLinkRequest(
     input: BrainInput,
     lastMessage: string,
@@ -3062,7 +3263,7 @@ export class AiBrainService {
     const paymentContext = /\b(odeme|odemek|oder|pay|havale|iban|paytr|iyzico|kapida|qr)\b|kredi\s*karti/i.test(folded);
     if (paymentContext) return null;
 
-    const imageRequest = /(gorsel|fotograf|resim|\bfoto\b|\bkatalog\b)/i.test(folded);
+    const imageRequest = /(^|\s)(gorsel|fotograf|resim|foto|katalog)[a-z]*\b/i.test(folded);
     const websiteQuestion = /(web\s*siteniz|web\s*sayfaniz|web\s*adresiniz|web\s*sitesi\b|siteniz\s*(var|nedir)|site\s*adresiniz|internet\s*siteniz)/i.test(folded);
     const otherLinkRequest = /\b(link|url|linki|linkini|linkler)\b|web\s*adresi|site\s*adresi|sayfa\s*baglant|baglanti|www\./i.test(folded);
     if (!imageRequest && !websiteQuestion && !otherLinkRequest) return null;
@@ -3961,7 +4162,7 @@ export class AiBrainService {
         continue;
       }
       if (typeof item === 'string') {
-        const match = item.trim().match(/^(.+?)\s*-\s*(\d+(?:[.,]\d+)?)\s*(kg|adet|sap|koli|tepsi|palet)?\s*$/i);
+        const match = item.trim().match(/^(.+?)\s*-\s*(\d+(?:[.,]\d+)?)\s*(kg|kilo|kilogram|gram|gr|adet|tane|paket|sap|kangal|bag|bağ|demet|koli|kasa|tepsi|palet)?\s*$/i);
         if (!match) continue;
         const quantity = Number(match[2].replace(',', '.'));
         if (!Number.isFinite(quantity) || quantity <= 0) continue;
@@ -4418,11 +4619,10 @@ export class AiBrainService {
     const assistantFolded = foldTr(lastAssistant);
     const folded = foldTr(lastMessage);
     const sideQuestionOrRequest = /\?|(ne\s*zaman|nasil|ne\s*kadar|nerede|hangi|kargo|gonder|teslimat|bugun|yarin|siparis|iptal|takip|miyim|misin|musun|muyum)|\b(mi|mu|m\u0131|m\u00fc)\b/i.test(folded);
-    const birthdayPhone = (await this.getSessionState(sessionId)).phone || input.phone;
+    const sessionState = await this.getSessionState(sessionId);
+    const birthdayPhone = sessionState.phone || input.phone;
 
     const findBirthday = (text: string): string | null => {
-      const direct = parseBirthday(text);
-      if (direct) return direct;
       const match = text.match(
         /(\d{1,2}[./\s]\d{1,2}[./\s]\d{4}|\d{1,2}\s+[a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+\s+\d{4})/i,
       );
@@ -4442,7 +4642,7 @@ export class AiBrainService {
     const dateConfirmation = !!findBirthday(lastAssistant) &&
       /(dogru|teyit)/i.test(assistantFolded) &&
       !/(sipari[s\u015f]|onayl[i\u0131]yor musunuz)/i.test(assistantFolded);
-    const negative = /(hayir|degil|yanlis|onaylam|istemiyorum)/i.test(folded);
+    const negative = /(hayir|degil|yanlis|onaylam|istemiyorum|soylemedim|soylemeyecegim|vermeyecegim|paylasmayacagim|gerek\s*yok|vazgec|bosver)/i.test(folded);
     const affirmative = !negative && /(evet|tamam|dogru|onay|kabul|olur|peki)/i.test(folded);
     const discountAsked = /(indirim|s[u\u00fc]rpriz|hediye)/i.test(folded);
 
@@ -4462,6 +4662,20 @@ export class AiBrainService {
     const notSavedReply = 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.';
     const congratulationReply = (name?: string) =>
       `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.\n${savedReply}`;
+
+    const directBirthdayDate = findBirthday(lastMessage);
+    if (sessionState.birthdayDeclined && !directBirthdayDate) return null;
+    if (negative && !directBirthdayDate && (askedBirthday || dateConfirmation || birthdayThanks)) {
+      const cargoWanted = /(bugun)[^.!?\n]*(kargo|kargoya|gonder|teslim)|(kargo|kargoya|gonder|teslim)[^.!?\n]*(bugun)/i.test(folded);
+      await this.patchSessionState(sessionId, { birthdayDeclined: true });
+      sessionState.birthdayDeclined = true;
+      return {
+        ...discountReply,
+        reply: cargoWanted
+          ? 'Peki efendim, anl\u0131yorum; bu konuyu bir daha sormam. Sipari\u015finiz al\u0131nd\u0131; bug\u00fcn kargoya vermeyi hedefliyoruz. Kargonuz yola \u00e7\u0131kt\u0131\u011f\u0131nda takip bilgilerini sizinle payla\u015faca\u011f\u0131z.'
+          : 'Peki efendim, anl\u0131yorum; bu konuyu bir daha sormam.',
+      };
+    }
 
     if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks) && !findBirthdayIntent(lastMessage)) {
       return { ...discountReply, reply: askBirthdayReply };

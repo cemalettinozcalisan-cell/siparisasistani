@@ -8,10 +8,15 @@ function normalizeOrderNumber(value: unknown): string {
   return String(value ?? '').replace(ORDER_NUMBER_PREFIX, '').trim();
 }
 
-function formatMoney(value: unknown): string {
+function formatAmount(value: unknown): string {
   const n = Number(value || 0);
   if (!Number.isFinite(n) || n <= 0) return '';
-  return `${n.toLocaleString('tr-TR')} TL`;
+  return n.toLocaleString('tr-TR');
+}
+
+function formatMoney(value: unknown): string {
+  const amount = formatAmount(value);
+  return amount ? `${amount} TL` : '';
 }
 
 function formatItems(value: unknown): string {
@@ -101,13 +106,17 @@ function buildOrderGroupMessage(p: GroupPayload): string {
 function buildPaymentConfirmedGroupMessage(p: GroupPayload): string {
   const orderNumber = normalizeOrderNumber(p.orderNumber);
   const customerName = String(p.customerName ?? '').trim();
+  const amount = formatAmount(p.totalPrice);
+  const title = 'Ödeme Bilgisi :';
   if (orderNumber && customerName) {
-    return `#${orderNumber} numaralı ${customerName} adına verilen sipariş ödemesi tamamlandı, lütfen kontrol edin.`;
+    const amountPart = amount ? `, ${amount} TL tutarındaki` : '';
+    return `${title} #${orderNumber} numaralı ${customerName} adına verilen${amountPart} sipariş ödemesi tamamlandı, lütfen kontrol ediniz.`;
   }
   if (orderNumber) {
-    return `#${orderNumber} numaralı siparişin ödemesi tamamlandı, lütfen kontrol edin.`;
+    const amountPart = amount ? `, ${amount} TL tutarındaki` : '';
+    return `${title} #${orderNumber} numaralı${amountPart} sipariş ödemesi tamamlandı, lütfen kontrol ediniz.`;
   }
-  return 'Sipariş ödemesi tamamlandı, lütfen kontrol edin.';
+  return `${title} ${amount ? `${amount} TL tutarındaki ` : ''}sipariş ödemesi tamamlandı, lütfen kontrol ediniz.`;
 }
 
 function buildRequestOrComplaintMessage(kind: 'request' | 'complaint' | 'human', p: GroupPayload): string {

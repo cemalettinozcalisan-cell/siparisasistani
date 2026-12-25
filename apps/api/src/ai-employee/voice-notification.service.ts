@@ -3,6 +3,7 @@ import { SupabaseService } from '../common/supabase.client';
 import { VoiceService } from '../voice/voice.service';
 import { AiEmployeeService, AiEmployeeConfig } from './ai-employee.service';
 import { AiPricingService } from './ai-pricing.service';
+import { humanizeOrderUpdateSummary } from '../common/order-update-labels';
 
 const SALUTATION_MAP: Record<string, string> = {
   patron: 'Patron',
@@ -405,7 +406,9 @@ export class VoiceNotificationService {
         + `${payment ? ' ' + payment : ''}`;
     }
     if (eventType === 'ORDER_UPDATED') {
-      const change = String(payload.changeSummary || payload.description || 'Sipariş güncellendi').trim();
+      const change = humanizeOrderUpdateSummary(
+        String(payload.changeSummary || payload.description || 'Sipariş güncellendi').trim(),
+      );
       return `${sal}, ${num ? num + ' nolu ' : ''}siparişte değişiklik var: ${change}`
         + `${price ? ' Yeni toplam ' + price + '.' : ''}`;
     }

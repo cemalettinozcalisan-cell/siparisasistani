@@ -161,12 +161,12 @@ export function AiEmployeeVoice() {
   return (
     <>
       {hint && (
-        <div className="fixed bottom-20 left-4 z-50 max-w-xs bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800 rounded-xl p-3 shadow-lg text-xs text-indigo-800 dark:text-indigo-200">
+        <div className="fixed bottom-20 left-4 lg:left-60 z-50 max-w-xs bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800 rounded-xl p-3 shadow-lg text-xs text-indigo-800 dark:text-indigo-200">
           Sesli bildirimler için tarayıcının sese izin vermesi gerekiyor. Lütfen sayfada bir yere tıklayın — yeni bildirimler otomatik okunacaktır.
           <button onClick={() => setHint(false)} className="ml-2 font-bold hover:underline">Kapat</button>
         </div>
       )}
-      <div className="fixed bottom-4 left-4 z-40">
+      <div className="fixed bottom-4 left-4 lg:left-60 z-40">
         <button
           onClick={checkNow}
           disabled={enabled !== true || checking}

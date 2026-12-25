@@ -29,6 +29,19 @@ function normalize(value: unknown): string {
   return String(value || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
 }
 
+/** Adres metnindeki yaygın Türkçe kısaltmaları açık biçime çevirir. */
+export function expandAddressAbbreviations(address?: string): string {
+  return String(address || '')
+    .replace(/\b(mah|mh)\b\.?/gi, 'Mahallesi')
+    .replace(/\b(sk|sok)\b\.?/gi, 'Sokak')
+    .replace(/\b(cd|cad)\b\.?/gi, 'Cadde')
+    .replace(/\b(blv|bul)\b\.?/gi, 'Bulvarı')
+    .replace(/\b(nu|no)\b\.?/gi, 'No')
+    .replace(/\bapt\b\.?/gi, 'Apartmanı')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function isUnknownAddressValue(text: string): boolean {
   return UNKNOWN_ADDRESS.test(normalize(text));
 }
@@ -99,11 +112,11 @@ export function missingAddressParts(
   const lastMessage = normalize(options.lastMessage || '');
   const missing: AddressMissingPart[] = [];
 
-  if (!/mahalle|mah\./.test(a)) missing.push('mahalle');
-  if (!/sokak|cadde|bulvar|sok\.|cad\./.test(a)) missing.push('sokak/cadde');
+  if (!/(mahalle|mah\.|mh\.|\bmah\b|\bmh\b)/i.test(a)) missing.push('mahalle');
+  if (!/(sokak|cadde|bulvar|sok\.|cad\.|bul\.|\bsk\b|\bsok\b|\bcd\b|\bcad\b|\bblv\b|\bbul\b)/i.test(a)) missing.push('sokak/cadde');
   if (!options.optionalBuildingDetails) {
   if (!BUSINESS_PLACE.test(a)) missing.push('apartman/işyeri');
-  if (!/(no|numara|kap[ıi])\s*[:.]?\s*\d+/i.test(a)) missing.push('kapı no');
+  if (!/(no|numara|kap[ıi]|nu)\s*[:.]?\s*\d+/i.test(a)) missing.push('kapı no');
   if (!/(?:\bkat\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*kat\b|\bdaire\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*daire\b)/i.test(a)) {
     missing.push('kat/daire');
   }
