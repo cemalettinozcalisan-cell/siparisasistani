@@ -121,6 +121,7 @@ export class ComplaintProcessorService {
     });
 
     // 3) Event Bus → panel bildirimi + WhatsApp grubu + yazıcı
+    const isRequest = /talep|istek|ric[a|e]|haber/i.test(input.description || '');
     this.eventBus.emit(SystemEvents.HUMAN_REQUIRED, input.tenantId, {
       entityType: 'complaint',
       ticketId,
@@ -131,14 +132,15 @@ export class ComplaintProcessorService {
       customerPhone: input.customer?.phone,
       channel: channelLabel,
       priority: severityKey === 'CRITICAL' ? 'VERY_URGENT' : severityKey === 'HIGH' ? 'URGENT' : 'NORMAL',
+      notificationKind: isRequest ? 'request' : 'complaint',
+      isRequest,
     }, input.orderId);
 
-    // 4) AI Çalışanım sesli bildirim (şikâyet / talep)
-    const isRequest = /talep|istek|ric[a|e]|haber/i.test(input.description || '');
+    // 4) AI Çalışanım sesli bildirim (şikÃ½yet / talep)
     this.eventBus.emit(
       isRequest ? SystemEvents.REQUEST_CREATED : SystemEvents.COMPLAINT_CREATED,
       input.tenantId,
-      { entityType: 'complaint', ticketId, ticketNumber, severity: severityKey, description: input.description, customerName: input.customer?.name },
+      { entityType: 'complaint', ticketId, ticketNumber, severity: severityKey, description: input.description, customerName: input.customer?.name, notificationKind: isRequest ? 'request' : 'complaint', isRequest },
       ticketId,
     );
 

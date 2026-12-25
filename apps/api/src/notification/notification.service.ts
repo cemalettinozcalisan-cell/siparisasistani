@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { EventBusService, SystemEvents, SystemEvent } from '../event-bus/event-bus.service';
 import { SupabaseService } from '../common/supabase.client';
+import { buildGroupMessage } from '../common/group-message';
 import { filter } from 'rxjs';
 
 type NotificationChannel = 'whatsapp_group' | 'printer' | 'activity_log' | 'sms' | 'email';
@@ -80,28 +81,30 @@ export class NotificationService implements OnModuleInit {
 
       case 'whatsapp_group': {
         const p = event.payload as Record<string, unknown>;
-        const label =
-          event.type === SystemEvents.ORDER_CREATED
-            ? (String(p.paymentMethod || '').toLowerCase() === 'iban'
-                ? '🛒 Yeni Sipariş (ÖDEME BEKLİYOR)'
-                : '🛒 Yeni Sipariş')
-            : event.type === SystemEvents.ORDER_PAYMENT_CONFIRMED
-              ? '✅ Ödeme Tamamlandı'
-              : event.type === SystemEvents.ORDER_UPDATED
-                ? '✏️ Sipariş Güncellendi'
-                : event.type === SystemEvents.ORDER_CANCELLED
-                  ? '❌ Sipariş İptal Edildi'
+        let message = buildGroupMessage(event.type, p);
+        if (!message) {
+          const label =
+            event.type === SystemEvents.ORDER_UPDATED
+              ? '🔄 Sipariş Güncellendi'
+              : event.type === SystemEvents.ORDER_CANCELLED
+                ? '❌ Sipariş İptal Edildi'
+                : event.type === SystemEvents.ORDER_SHIPPED
+                  ? '🚚 Sipariş Kargoya Verildi'
                   : event.type === SystemEvents.ORDER_CANCEL_REQUESTED
-                    ? '⚠️ İptal Talebi'
-                    : '';
-        const prefix = label && p.orderNumber ? `${label} #${p.orderNumber}\n` : '';
+                    ? '📋 İptal Talebi'
+                    : event.type === SystemEvents.PAYMENT_INFO_ESCALATED
+                      ? '⚠️ Hesap Bilgisi Bildirimi'
+                      : '';
+          const prefix = label && p.orderNumber ? `${label} #${p.orderNumber}\n` : '';
+          message = `${prefix}${String(p.description ?? '')}`;
+        }
         await this.supabase.db.from('ai_events').insert({
           tenant_id: event.tenantId,
           order_id: event.entityId,
           event_type: 'whatsapp_group_sent',
           event_data: {
             type: event.type,
-            message: `${prefix}${event.payload.description}`,
+            message,
             channel: 'whatsapp_group',
             status: 'queued',
           },
