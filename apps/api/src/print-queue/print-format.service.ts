@@ -1,5 +1,32 @@
 import { Injectable } from '@nestjs/common';
 
+const CARGO_LABELS: Record<string, string> = {
+  yurtici: 'Yurtiçi Kargo',
+  mng: 'MNG Kargo',
+  aras: 'Aras Kargo',
+  surat: 'Sürat Kargo',
+  ptt: 'PTT Kargo',
+  dhl: 'DHL',
+  mock: 'Test Kargo (Sandbox)',
+};
+
+function tenantDisplayName(order: Record<string, unknown>): string {
+  return String(order.tenant_name || '').trim() || 'SiparişAsistanı';
+}
+
+function cargoDisplayName(value: unknown): string {
+  const key = String(value || '').trim().toLowerCase();
+  return CARGO_LABELS[key] || String(value || '').trim();
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 @Injectable()
 export class PrintFormatService {
   generateThermal(order: Record<string, unknown>, items: Record<string, unknown>[]) {
@@ -8,15 +35,20 @@ export class PrintFormatService {
       PHONE: '📞 TELEFON AI', WHATSAPP: '💬 WHATSAPP', INSTAGRAM: '📸 INSTAGRAM',
       WEBSITE: '🌐 WEB SİTESİ', MANUAL: '🏪 MANUEL', WHOLESALE: '📦 TOPLAN', SMS: '📲 SMS',
     };
+    const tenantName = tenantDisplayName(order);
+    const cargoName = cargoDisplayName(order.cargo_company);
+    const trackingNumber = String(order.tracking_number || '').trim();
     const lines: string[] = [
       '════════════════════════════',
-      '  SİPARİŞASİSTANI',
+      `  ${tenantName}`,
       '════════════════════════════',
       '',
       `${sourceMap[source] || source}`,
       '',
       `Sipariş ID: #${order.order_number}`,
       `Tarih: ${new Date(order.created_at as string).toLocaleString('tr-TR')}`,
+      ...(cargoName ? [`Kargo: ${cargoName}`] : []),
+      ...(trackingNumber ? [`Takip No: ${trackingNumber}`] : []),
       '',
       '─── MÜŞTERİ ───',
       `Adı: ${order.customer_name || '-'}`,
@@ -59,15 +91,19 @@ export class PrintFormatService {
       PHONE: '📞 TELEFON AI', WHATSAPP: '💬 WHATSAPP', INSTAGRAM: '📸 INSTAGRAM',
       WEBSITE: '🌐 WEB SİTESİ', MANUAL: '🏪 MANUEL', WHOLESALE: '📦 TOPLAN', SMS: '📲 SMS',
     };
+    const tenantName = tenantDisplayName(order);
+    const safeTenantName = escapeHtml(tenantName);
+    const cargoName = cargoDisplayName(order.cargo_company);
+    const trackingNumber = String(order.tracking_number || '').trim();
     const rows = items.map((item) =>
-      `<tr><td>${item.product_name}</td><td>${item.quantity} ${item.unit}</td><td>${Number(item.unit_price || 0).toLocaleString('tr-TR')} TL</td><td>${(Number(item.quantity || 0) * Number(item.unit_price || 0)).toLocaleString('tr-TR')} TL</td></tr>`
+      `<tr><td>${escapeHtml(item.product_name)}</td><td>${escapeHtml(item.quantity)} ${escapeHtml(item.unit)}</td><td>${Number(item.unit_price || 0).toLocaleString('tr-TR')} TL</td><td>${(Number(item.quantity || 0) * Number(item.unit_price || 0)).toLocaleString('tr-TR')} TL</td></tr>`
     ).join('');
     const total = items.reduce((s, item) => s + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
     const note = String(order.customer_note || order.notes || '');
     const paymentNote = String(order.payment_note || '');
 
     return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Sipariş #${order.order_number}</title>
+<html><head><meta charset="utf-8"><title>Sipariş #${escapeHtml(order.order_number)} - ${safeTenantName}</title>
 <style>
   body{font-family:Arial,sans-serif;margin:30px;color:#333}
   h1{color:#1a56db;border-bottom:2px solid #1a56db;padding-bottom:8px;font-size:20px}
@@ -80,20 +116,23 @@ export class PrintFormatService {
   .note{background:#fef3c7;padding:8px 12px;border-radius:6px;margin-top:12px;font-size:12px}
   .footer{margin-top:30px;font-size:11px;color:#9ca3af;text-align:center;border-top:1px solid #e5e7eb;padding-top:12px}
 </style></head><body>
-<h1>📄 Sipariş Fişi</h1>
+<h1>📄 ${safeTenantName} - Sipariş Fişi</h1>
 <div class="source">${sourceMap[source] || source}</div>
 <div class="info">
-  <strong>Sipariş ID:</strong> #${order.order_number}<br>
-  <strong>Tarih:</strong> ${new Date(order.created_at as string).toLocaleString('tr-TR')}<br><br>
-  <strong>Müşteri:</strong> ${order.customer_name || '-'}<br>
-  <strong>Telefon:</strong> ${order.customer_phone || '-'}<br>
-  <strong>Adres:</strong> ${order.customer_address || '-'}
+  <strong>Sipariş ID:</strong> #${escapeHtml(order.order_number)}<br>
+  <strong>Tarih:</strong> ${new Date(order.created_at as string).toLocaleString('tr-TR')}<br>
+  ${cargoName ? `<strong>Kargo:</strong> ${escapeHtml(cargoName)}<br>` : ''}
+  ${trackingNumber ? `<strong>Takip No:</strong> ${escapeHtml(trackingNumber)}<br>` : ''}
+  <br>
+  <strong>Müşteri:</strong> ${escapeHtml(order.customer_name || '-')}<br>
+  <strong>Telefon:</strong> ${escapeHtml(order.customer_phone || '-')}<br>
+  <strong>Adres:</strong> ${escapeHtml(order.customer_address || '-')}
 </div>
 <table><thead><tr><th>Ürün</th><th>Miktar</th><th>Birim Fiyat</th><th>Tutar</th></tr></thead><tbody>${rows}</tbody></table>
 <div class="total">Toplam: ${total.toLocaleString('tr-TR')} TL</div>
-${paymentNote ? `<div class="note">💳 ${paymentNote}</div>` : ''}
-${note ? `<div class="note">📝 Müşteri Notu: ${note}</div>` : ''}
-<div class="footer">SiparişAsistanı - AI Ticaret İşletim Sistemi</div>
+${paymentNote ? `<div class="note">💳 ${escapeHtml(paymentNote)}</div>` : ''}
+${note ? `<div class="note">📝 Müşteri Notu: ${escapeHtml(note)}</div>` : ''}
+<div class="footer">${safeTenantName}</div>
 </body></html>`;
   }
 

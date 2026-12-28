@@ -139,12 +139,13 @@ export default function IntegrationsPage() {
 
   const saveCargo = async (company: string) => {
     const edits = cargoEdit[company] || {};
+    const isMock = company === 'mock';
     const body: Record<string, unknown> = {
-      enabled: !!getCargoField(company, 'api_key') || !!edits.enabled,
-      api_key: getCargoField(company, 'api_key'),
-      api_secret: getCargoField(company, 'api_secret'),
+      enabled: isMock ? true : (!!getCargoField(company, 'api_key') || !!edits.enabled),
+      api_key: isMock ? '' : getCargoField(company, 'api_key'),
+      api_secret: isMock ? '' : getCargoField(company, 'api_secret'),
     };
-    if (!body.api_key) body.enabled = false;
+    if (!isMock && !body.api_key) body.enabled = false;
     await fetch(`/api/cargo/integrations/${tid}/${company}`, {
       method: 'POST',
       headers: authHeaders(),
@@ -186,6 +187,7 @@ export default function IntegrationsPage() {
   };
 
   const cargoFieldActive = (company: string): boolean => {
+    if (company === 'mock') return true;
     const edits = cargoEdit[company];
     if (edits?.api_key !== undefined) return !!edits.api_key;
     return cargoInts.some((c) => c.company === company && !!c.api_key);
@@ -317,6 +319,7 @@ export default function IntegrationsPage() {
           {cargoInts.map((firm) => {
             const company = String(firm.company);
             const label = String(firm.label);
+            const isMock = company === 'mock';
             const hasKey = cargoFieldActive(company);
             const enabled = !!firm.enabled && hasKey;
             const testResult = cargoTestResult[company];
@@ -335,35 +338,44 @@ export default function IntegrationsPage() {
                     <div>
                       <p className="text-sm font-semibold text-gray-900 dark:text-white">{label}</p>
                       <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                        {hasKey ? (enabled ? 'Aktif - otomatik takip açık' : 'API anahtarı kayıtlı (pasif)') : 'Entegrasyon tanımlı değil'}
+                        {isMock
+                          ? (enabled ? 'Test modu aktif - otomatik takip simülasyonu açık' : 'Test modu hazır - kaydedin')
+                          : (hasKey ? (enabled ? 'Aktif - otomatik takip açık' : 'API anahtarı kayıtlı (pasif)') : 'Entegrasyon tanımlı değil')}
                       </p>
                     </div>
                   </div>
                   <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${enabled ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300 dark:bg-slate-600'}`} />
                 </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] text-gray-500 dark:text-slate-400 w-16 shrink-0">API Key</label>
-                    <input
-                      type="password"
-                      value={getCargoField(company, 'api_key')}
-                      onChange={(e) => setCargoField(company, 'api_key', e.target.value)}
-                      placeholder="Kullanıcı adı / anahtar"
-                      className="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-gray-900 dark:text-white focus:border-blue-400 outline-none"
-                    />
+                {isMock ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2">
+                    Gerçek kargo hesabı gerekmez. Her durum sorgusunda gönderi bir adım ilerler:
+                    Hazırlanıyor → Kargoda → Şubede → Dağıtımda → Teslim edildi.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <label className="text-[11px] text-gray-500 dark:text-slate-400 w-16 shrink-0">API Key</label>
+                      <input
+                        type="password"
+                        value={getCargoField(company, 'api_key')}
+                        onChange={(e) => setCargoField(company, 'api_key', e.target.value)}
+                        placeholder="Kullanıcı adı / anahtar"
+                        className="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-gray-900 dark:text-white focus:border-blue-400 outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="text-[11px] text-gray-500 dark:text-slate-400 w-16 shrink-0">Şifre</label>
+                      <input
+                        type="password"
+                        value={getCargoField(company, 'api_secret')}
+                        onChange={(e) => setCargoField(company, 'api_secret', e.target.value)}
+                        placeholder="Şifre / secret"
+                        className="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-gray-900 dark:text-white focus:border-blue-400 outline-none"
+                      />
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] text-gray-500 dark:text-slate-400 w-16 shrink-0">Şifre</label>
-                    <input
-                      type="password"
-                      value={getCargoField(company, 'api_secret')}
-                      onChange={(e) => setCargoField(company, 'api_secret', e.target.value)}
-                      placeholder="Şifre / secret"
-                      className="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-gray-900 dark:text-white focus:border-blue-400 outline-none"
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div className="mt-3 flex items-center gap-2">
                   <button
@@ -388,14 +400,16 @@ export default function IntegrationsPage() {
                     <Star className="w-3.5 h-3.5" />
                     {firm.is_default ? 'Varsayılan' : 'Varsayılan Yap'}
                   </button>
-                  <a
-                    href={String(firm.support_url)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="ml-auto text-[11px] text-blue-500 hover:text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    Takip sayfası
-                  </a>
+                  {!!firm.support_url && (
+                    <a
+                      href={String(firm.support_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="ml-auto text-[11px] text-blue-500 hover:text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Takip sayfası
+                    </a>
+                  )}
                 </div>
 
                 {testResult === 'success' && (

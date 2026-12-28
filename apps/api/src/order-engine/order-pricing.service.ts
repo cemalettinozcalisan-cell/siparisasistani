@@ -17,6 +17,9 @@ export interface OrderPricingLine {
   total: number;
   weight_kg: number;
   pricing: 'exact' | 'estimated' | 'pending';
+  list_price: number;
+  wholesale_min_qty: number;
+  wholesale_applied: boolean;
 }
 
 export interface OrderPricingQuote {
@@ -61,6 +64,9 @@ export class OrderPricingService {
         total: line.total,
         weight_kg: line.weight_kg,
         pricing: line.pricing,
+        list_price: line.list_price,
+        wholesale_min_qty: line.wholesale_min_qty,
+        wholesale_applied: line.wholesale_applied,
       });
     }
 
@@ -85,16 +91,23 @@ export class OrderPricingService {
   private calculateLinePrice(
     product: Record<string, unknown> | null,
     p: OrderPricingProduct,
-  ): { unit_price: number; total: number; weight_kg: number; pricing: 'exact' | 'estimated' | 'pending' } {
+  ): {
+    unit_price: number;
+    total: number;
+    weight_kg: number;
+    pricing: 'exact' | 'estimated' | 'pending';
+    list_price: number;
+    wholesale_min_qty: number;
+    wholesale_applied: boolean;
+  } {
     if (!product) {
-      return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
+      return {
+        unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending',
+        list_price: 0, wholesale_min_qty: 0, wholesale_applied: false,
+      };
     }
-    const unit = normalizeProductUnit(p.unit);
-    const saleTypes = parseSaleTypes(product?.sale_types);
-    if (saleTypes.length && !saleTypes.includes(unit)) {
-      return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
-    }
-    const price = this.resolveUnitPrice(
+    const quantity = Number(p.quantity) || 0;
+    const meta = this.resolvePriceMeta(
       product as
         | {
             price?: number | string | null;
@@ -102,20 +115,34 @@ export class OrderPricingService {
             wholesale_min_qty?: number | string | null;
           }
         | null,
-      Number(p.quantity) || 0,
+      quantity,
     );
-    const quantity = Number(p.quantity) || 0;
+    const price = meta.unitPrice;
+    const priceMeta = {
+      list_price: meta.listPrice,
+      wholesale_min_qty: meta.minQty,
+      wholesale_applied: meta.wholesaleApplied,
+    };
+    const unit = normalizeProductUnit(p.unit);
+    const saleTypes = parseSaleTypes(product?.sale_types);
+    if (saleTypes.length && !saleTypes.includes(unit)) {
+      return {
+        unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending',
+        ...priceMeta, wholesale_applied: false,
+      };
+    }
 
     if (unit === 'PAKET') {
       const avg = Number(product?.avg_weight_gr) || 0;
       if (!avg || !price) {
-        return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
+        return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending', ...priceMeta };
       }
       return {
         unit_price: price,
         total: this.round(price * quantity),
         weight_kg: this.roundWeight((avg / 1000) * quantity),
         pricing: 'exact',
+        ...priceMeta,
       };
     }
 
@@ -125,6 +152,7 @@ export class OrderPricingService {
         total: this.round(price * quantity),
         weight_kg: this.weightFromUnit(product, unit, quantity),
         pricing: 'exact',
+        ...priceMeta,
       };
     }
 
@@ -133,7 +161,7 @@ export class OrderPricingService {
     const max = Number(product?.max_weight_gr) || 0;
     const grams = avg > 0 ? avg : min > 0 && max > 0 ? (min + max) / 2 : min || max;
     if (!grams || !price) {
-      return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending' };
+      return { unit_price: 0, total: 0, weight_kg: 0, pricing: 'pending', ...priceMeta };
     }
 
     const unitPrice = Math.round(price * (grams / 1000) * 100) / 100;
@@ -142,6 +170,28 @@ export class OrderPricingService {
       total: this.round(unitPrice * quantity),
       weight_kg: this.roundWeight((grams / 1000) * quantity),
       pricing: 'estimated',
+      ...priceMeta,
+    };
+  }
+
+  private resolvePriceMeta(
+    product: {
+      price?: number | string | null;
+      wholesale_price?: number | string | null;
+      wholesale_min_qty?: number | string | null;
+    } | null,
+    qty: number,
+  ): { unitPrice: number; listPrice: number; minQty: number; wholesaleApplied: boolean } {
+    if (!product) return { unitPrice: 0, listPrice: 0, minQty: 0, wholesaleApplied: false };
+    const base = Number(product.price) || 0;
+    const wholesale = Number(product.wholesale_price) || 0;
+    const minQty = Number(product.wholesale_min_qty) || 0;
+    const wholesaleApplied = wholesale > 0 && minQty > 0 && qty >= minQty;
+    return {
+      unitPrice: wholesaleApplied ? wholesale : base,
+      listPrice: base,
+      minQty,
+      wholesaleApplied,
     };
   }
 
@@ -153,12 +203,7 @@ export class OrderPricingService {
     } | null,
     qty: number,
   ): number {
-    if (!product) return 0;
-    const base = Number(product.price) || 0;
-    const wholesale = Number(product.wholesale_price) || 0;
-    const minQty = Number(product.wholesale_min_qty) || 0;
-    if (wholesale > 0 && minQty > 0 && qty >= minQty) return wholesale;
-    return base;
+    return this.resolvePriceMeta(product, qty).unitPrice;
   }
 
   private weightFromUnit(product: Record<string, unknown> | null, unit: string, quantity: number): number {

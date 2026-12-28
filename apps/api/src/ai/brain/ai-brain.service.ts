@@ -1125,11 +1125,25 @@ export class AiBrainService {
     try {
       const asksPrice = /(fiyat|tutar|toplam|ne kadar|ka\u00e7 para|kac para)/i.test(lastMessage) &&
         !/(indirim|s[u\u00fc]rpriz|hediye)/i.test(lastMessage);
+      const originalReply = String(parsed.reply || '');
       const isSummaryReply =
-        /(sipari\u015f \u00f6zeti|sipari\u015finizi onayl\u0131yor musunuz|sipari\u015fi onayl\u0131yor musunuz|ben do\u011fru anlad\u0131ysam sipari\u015finizi olu\u015ftur|sipari\u015finizi olu\u015fturuyorum|onayl\u0131yor musunuz)/i.test(parsed.reply || '');
+        /(sipari\u015f \u00f6zeti|sipari\u015finizi onayl\u0131yor musunuz|sipari\u015fi onayl\u0131yor musunuz|ben do\u011fru anlad\u0131ysam sipari\u015finizi olu\u015ftur|sipari\u015finizi olu\u015fturuyorum|onayl\u0131yor musunuz)/i.test(originalReply);
       const showPricing = !orderContextId && !missingAddress.length && !nameMissing && (parsed.confirmed || asksPrice || isSummaryReply);
       if (!showPricing) {
         parsed.reply = this.stripPricingSummary(parsed.reply);
+        if (
+          parsed.products?.length &&
+          !quantityMissing &&
+          !productBlocked &&
+          !infoRequest
+        ) {
+          const repaired = await this.repairWholesalePricingReply(
+            input.tenantId,
+            originalReply,
+            parsed.products,
+          );
+          if (repaired) parsed.reply = repaired;
+        }
       } else {
         const quote = await this.pricing.quote(
           input.tenantId,
@@ -2393,6 +2407,72 @@ export class AiBrainService {
     return cleaned || 'Peki efendim, başka bir isteğiniz var mı?';
   }
 
+  private hasWholesaleClaim(reply: string | undefined): boolean {
+    const folded = foldTr(String(reply || ''));
+    if (!/(toptan|wholesale)/i.test(folded)) return false;
+    return !/(toptan|wholesale)[^.!?\n]{0,120}(uygulanmaz|gecerli\s*degil|dahil\s*degil|olmaz|yoktur|kullanilmaz|altinda\s*gecerli\s*degil)/i.test(folded);
+  }
+
+  private hasBelowMinWholesale(quote: OrderPricingQuote): boolean {
+    return quote.items.some((item) =>
+      item.pricing === 'exact' &&
+      !item.wholesale_applied &&
+      Number(item.wholesale_min_qty || 0) > 0 &&
+      Number(item.quantity || 0) < Number(item.wholesale_min_qty || 0),
+    );
+  }
+
+  private buildWholesaleSafeReply(reply: string | undefined, quote: OrderPricingQuote): string {
+    const money = (value: number) => Number(value || 0).toLocaleString('tr-TR');
+    const summary = quote.items.map((item) => {
+      const unit = String(item.unit || 'KG').toUpperCase();
+      const unitPrice = Number(item.unit_price || 0);
+      const unitText = unitPrice > 0 ? ` (${money(unitPrice)} TL/${unit.toLocaleLowerCase('tr-TR')})` : '';
+      return `- ${Number(item.quantity || 0).toLocaleString('tr-TR')} ${unit} ${item.product_name}: ${money(Number(item.total || 0))} TL${unitText}`;
+    });
+    summary.push(
+      quote.free_shipping
+        ? 'Kargo: \u00dccretsiz'
+        : quote.shipping > 0
+          ? `Kargo: ${money(quote.shipping)} TL`
+          : 'Kargo: 0 TL',
+    );
+    summary.push(`Toplam: ${money(quote.total)} TL`);
+
+    const kept = String(reply || '')
+      .split(/\r?\n|(?<=[.!?])\s+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .filter((line) => !/(toptan|wholesale)/i.test(line))
+      .filter((line) => !/\b\d[\d.,]*\s*(?:tl|lira|kg|kilo|kilogram|gr|gram|paket|adet|tane|koli|sap|tepsi|palet)\b/i.test(line))
+      .filter((line) => !/(toplam|tutar|kargo|fiyat|tl\s*\/|lira)/i.test(line));
+    return [summary.join('\n'), kept.join('\n')].filter(Boolean).join('\n\n');
+  }
+
+  private async repairWholesalePricingReply(
+    tenantId: string,
+    reply: string | undefined,
+    products: { product_name?: string; quantity?: number; unit?: string }[],
+  ): Promise<string | null> {
+    const original = String(reply || '');
+    if (!products.length || !this.hasWholesaleClaim(original)) return null;
+    try {
+      const quote = await this.pricing.quote(
+        tenantId,
+        products.map((p) => ({
+          product_name: String(p.product_name || ''),
+          quantity: Number(p.quantity) || 0,
+          unit: p.unit,
+        })),
+      );
+      if (!quote.items.length || !this.hasBelowMinWholesale(quote)) return null;
+      return this.buildWholesaleSafeReply(original, quote);
+    } catch (e) {
+      this.logger.warn(`Wholesale pricing guard failed: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
   private stripPricingSummary(reply: string | undefined): string {
     return String(reply || '')
       .replace(/G(?:u|\u00fc)ncel\s+sipari[s\u015f]\s+toplam[^.!?\n]*[.!?]?/gi, '')
@@ -2876,13 +2956,20 @@ export class AiBrainService {
     if (this.hasExplicitWeightUnit(folded) || /\bpaket\b/.test(folded)) return null;
     const hasKangal = /\bkangal\b/.test(folded);
     const hasAdetTane = /\b(adet|tane)\b/.test(folded);
+    const hasSap = /\bsap(?:i|lar|ler)?\b/.test(folded);
     const lastAssistant = [...input.messages].reverse().find((m) => m.role === 'assistant')?.content || '';
     const sucukContext = folded.includes('sucuk') || foldTr(lastAssistant).includes('sucuk')
       || (sessionState.products || []).some((p) => normalizeProductName(p.product_name).includes('sucuk'));
-    if (!hasKangal && !(hasAdetTane && sucukContext)) return null;
+    if (!hasKangal && !hasSap && !(hasAdetTane && sucukContext)) return null;
 
     const rows = await this.productLookup.listActive(input.tenantId);
     if (!sapSucukRows(rows).length) return null;
+    if (hasSap) {
+      const nextPending = { kind: 'sap_gram' as const, quantity };
+      await this.patchSessionState(sessionId, { unitClarificationPending: nextPending });
+      sessionState.unitClarificationPending = nextPending;
+      return { ...base, reply: this.buildSapGramQuestion(rows, quantity) };
+    }
     const pendingNext = { kind: 'kangal_vs_kg' as const, quantity, kangalHint: hasKangal };
     await this.patchSessionState(sessionId, { unitClarificationPending: pendingNext });
     sessionState.unitClarificationPending = pendingNext;

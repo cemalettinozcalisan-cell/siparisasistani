@@ -15,10 +15,13 @@ export const CARGO_TRACKING_URLS: Record<string, string> = {
   ptt: 'https://gonderitakip.ptt.gov.tr/',
   surat: 'https://www.suratkargo.com.tr/KargoTakip',
   dhl: 'https://www.dhl.com/tr-tr/home/tracking.html',
+  mock: '',
 };
 
 export function getCargoTrackingUrl(company: string, trackingNumber: string): string {
-  const base = CARGO_TRACKING_URLS[String(company || '').toLowerCase()] || CARGO_TRACKING_URLS.yurtici;
+  const key = String(company || '').toLowerCase();
+  if (key === 'mock') return '';
+  const base = CARGO_TRACKING_URLS[key] || CARGO_TRACKING_URLS.yurtici;
   if (!trackingNumber) return base;
   if (company === 'dhl') return `${base}?tracking-id=${encodeURIComponent(trackingNumber)}`;
   return base;
@@ -89,7 +92,7 @@ export class CargoTrackingService {
       const { data, error } = await this.supabase.db
         .from('orders')
         .select('*, customer:customer_id(name, phone)')
-        .in('status', ['shipped'])
+        .in('status', ['SHIPPED', 'shipped'])
         .gte('created_at', cutoff)
         .limit(50);
 
@@ -209,6 +212,8 @@ export class CargoTrackingService {
 
     const customer = o.customer || {};
     const items = (o.items || []).map((i: any) => ({ productName: i.product_name, quantity: Number(i.quantity), unit: i.unit, price: Number(i.unit_price) }));
+    const pm = String(o.payment_method || '').toLowerCase();
+    const isCod = this.isCodPayment(pm);
 
     const req: CargoShipmentRequest = {
       tenantId,
@@ -220,14 +225,12 @@ export class CargoTrackingService {
       customerCity: customer.city || '',
       items,
       totalPrice: Number(o.total_price || 0),
-      codAmount: o.payment_method === 'cod' ? Number(o.total_price || 0) : 0,
+      codAmount: isCod ? Number(o.total_price || 0) : 0,
     };
 
     try {
       const result = await adapter.createShipment(tenantId, req);
-      const pm = String(o.payment_method || '').toLowerCase();
-      const isCod = pm === 'cod' || pm === 'cash_on_delivery';
-      await this.supabase.db
+      const { data: updatedOrders, error: updateError } = await this.supabase.db
         .from('orders')
         .update({
           cargo_company: adapter.company,
@@ -238,7 +241,11 @@ export class CargoTrackingService {
           payment_status: isCod ? (o.payment_status || 'waiting') : 'paid',
         })
         .eq('tenant_id', tenantId)
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .select('id');
+      if (updateError || !updatedOrders?.length) {
+        throw new Error(updateError?.message || 'Sipariş kargo durumu güncellenemedi');
+      }
 
       // Manuel onay yolu: dekont otomatik tespit edilememişse, esnaf "Kargoya Ver" ile
       // onayladığında esnaf bildirim zinciri (panel + grup + yazıcı) burada tetiklenir.
@@ -288,6 +295,19 @@ export class CargoTrackingService {
     }
   }
 
+  private async getTenantCompanyName(tenantId: string): Promise<string> {
+    try {
+      const { data } = await this.supabase.db
+        .from('tenants')
+        .select('company_name')
+        .eq('id', tenantId)
+        .maybeSingle();
+      return String((data as Record<string, unknown> | null)?.company_name || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
   /** Müşteriye takip bilgisi bildirimi: siparişin geldiği kanal öncelikli, WhatsApp/SMS fallback. */
   private async notifyCustomer(tenantId: string, order: Record<string, any>, company: string, trackingNumber: string): Promise<void> {
     try {
@@ -303,7 +323,10 @@ export class CargoTrackingService {
       if (!customerPhone && orderChannel !== 'instagram') return;
 
       const trackingUrl = getCargoTrackingUrl(company, trackingNumber);
-      const message = `Merhaba ${customer?.name || order.customer_name || 'Değerli Müşterimiz'}, #${order.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${company}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\n\nSiparişAsistanı`;
+      const companyLabel = company === 'mock' ? 'Test Kargo (Sandbox)' : company;
+      const tenantName = await this.getTenantCompanyName(tenantId);
+      const signature = tenantName || 'SiparişAsistanı';
+      const message = `Merhaba ${customer?.name || order.customer_name || 'Değerli Müşterimiz'}, #${order.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${companyLabel}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\n\n${signature}`;
 
       // Instagram siparişinde önce Instagram DM; başarısızsa telefon varsa WhatsApp/SMS.
       if (orderChannel === 'instagram') {
@@ -361,7 +384,7 @@ export class CargoTrackingService {
     const result: Record<string, unknown>[] = [];
     for (const adapter of this.factory.listAdapters()) {
       const existing = map.get(adapter.company);
-      const configured = !!(existing as any)?.api_key;
+      const configured = adapter.company === 'mock' ? true : !!(existing as any)?.api_key;
       result.push({
         company: adapter.company,
         label: adapter.label,
@@ -401,7 +424,13 @@ export class CargoTrackingService {
   }
 
   private getSupportUrl(company: string): string {
+    if (company === 'mock') return '';
     return CARGO_TRACKING_URLS[company] || CARGO_TRACKING_URLS.yurtici;
+  }
+
+  private isCodPayment(method: string): boolean {
+    const value = String(method || '').toLowerCase();
+    return ['cod', 'cash_on_delivery', 'kapida_kart', 'kapida_nakit', 'kapida_odeme'].includes(value) || value.includes('kapida');
   }
 
   /** Controller/UI için firma adapter erişimi. */
@@ -417,7 +446,7 @@ export class CargoTrackingService {
     // 1. Sipariş durumunu güncelle — kapıda ödeme teslimatta tahsil edilir, diğerleri aynı kalır
     await this.supabase.db
       .from('orders')
-      .update({ status: 'DELIVERED', payment_status: order.payment_method === 'cod' ? 'paid' : (order.payment_status || 'waiting') })
+      .update({ status: 'DELIVERED', payment_status: this.isCodPayment(String(order.payment_method || '')) ? 'paid' : (order.payment_status || 'waiting') })
       .eq('tenant_id', order.tenant_id)
       .eq('id', order.id);
 

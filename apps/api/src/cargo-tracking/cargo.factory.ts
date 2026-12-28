@@ -6,6 +6,7 @@ import { MngProvider } from './providers/mng.provider';
 import { DhlProvider } from './providers/dhl.provider';
 import { SuratProvider } from './providers/surat.provider';
 import { PttProvider } from './providers/ptt.provider';
+import { MockCargoProvider } from './providers/mock.provider';
 
 @Injectable()
 export class CargoFirmFactory {
@@ -16,6 +17,7 @@ export class CargoFirmFactory {
     private readonly dhl: DhlProvider,
     private readonly surat: SuratProvider,
     private readonly ptt: PttProvider,
+    private readonly mock: MockCargoProvider,
   ) {}
 
   private readonly registry: Record<string, CargoFirmAdapter> = {};
@@ -28,6 +30,7 @@ export class CargoFirmFactory {
     this.registry.dhl = this.dhl;
     this.registry.surat = this.surat;
     this.registry.ptt = this.ptt;
+    this.registry.mock = this.mock;
     return this.registry;
   }
 

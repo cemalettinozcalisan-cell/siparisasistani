@@ -523,3 +523,48 @@ Her esnaf (tenant) kendi WhatsApp hesabı ve kendi grubuyla izole çalışmalı:
 - [ ] API key/secret ve auth klasörleri git'e girmiyor; loglarda secret/PII yok.
 - [ ] Pilot esnaflarda sipariş → grup bildirimi smoke testi başarılı; `ai_events` durumu `sent`.
 - [ ] Bu maddeler tamamlanmadan 30 esnaflı canlı grup bildirimi açılmıyor.
+
+---
+
+## 14. Kargo Entegrasyonu Canlıya Geçiş Planı (Canlı Öncesi Zorunlu)
+
+### 14.1 Mevcut durum
+- `MockCargoProvider` (`mock` / "Test Kargo (Sandbox)") panel → kargo gönderimi → müşteri bildirimi → takip durumu → teslim akışını ücretsiz test etmek için kullanılabilir.
+- Mock sağlayıcı API anahtarı istemez; `createShipment` `MOCK-...` takip numarası üretir, `checkStatus` her sorguda durumu ilerletir.
+- Mock yalnızca geliştirme/test içindir; gerçek gönderi, barkod, taşıyıcı entegrasyonu veya canlı müşteri bildirimi yerine geçmez.
+- Gerçek taşıyıcı adapter’ları (`yurtici`, `mng`, `aras`, `surat`, `ptt`, `dhl`) henüz resmi API sözleşmeleriyle doğrulanmış değildir; canlıda doğrudan kullanılmamalıdır.
+- Sipariş durumu DB enum’unda `shipped` küçük harftir; kargo güncellemeleri bu değeri kullanmalı ve DB update hatası sessizce yutulmamalıdır.
+
+### 14.2 Canlıya geçmeden yapılacaklar
+- [ ] İlk gerçek taşıyıcı/entegratör seçilecek (öneri: MNG ApiZone / sandbox; alternatif: Navlungo test ortamı veya sözleşmeli taşıyıcı).
+- [ ] Resmi API dokümanı, test ortamı bilgileri ve hata kodu listesi taşıyıcıdan yazılı alınacak.
+- [ ] Adapter resmi protokole göre yeniden yazılacak: kimlik doğrulama/token, gönderi oluşturma, barkod/etiket, iptal, takip.
+- [ ] Test ortamı kimlik bilgileri `cargo_integrations` içinde tenant bazlı saklanacak; canlı anahtarlar ayrı tutulacak.
+- [ ] Gönderi alanları doğrulanacak: alıcı adı/telefon/adres, il/ilçe, ağırlık/desi, ürün adedi, sipariş referansı, COD tutarı.
+- [ ] COD dışı siparişlerde `payment_status` yanlışlıkla `paid` yapılmayacak; sipariş durumu ve ödeme durumu ayrı kurallarla yönetilecek.
+- [ ] Taşıyıcı durumları uygulama durumlarına doğru maplenecek: `pending`, `in_transit`, `at_branch`, `out_for_delivery`, `delivered`, `failed`.
+- [ ] Sipariş oluşturma ve durum güncellemeleri idempotent olacak; çift tıklama/tekrar denemede mükerrer gönderi oluşmayacak.
+- [ ] DB update başarısızsa müşteriye kargo mesajı gönderilmeyecek, modalda hata gösterilecek ve log/alarm üretilecek.
+- [ ] Durum sorgulama için polling ve/veya webhook akışı; imza doğrulaması, tekrar deneme ve oran sınırı eklenecek.
+- [ ] Gerçek takip URL’si taşıyıcıya göre üretilecek; mock için boş kalacak.
+- [ ] Müşteri kargo mesajında esnaf imzası `tenants.company_name` üzerinden yazılacak; boşsa güvenli fallback kullanılacak.
+- [ ] WhatsApp müşteri bildirimi için Meta Live mod, izinli/test alıcı listesi ve 24 saat dışı template kuralları tamamlanacak.
+- [ ] Instagram bildirimi için 24 saat penceresi ve fallback davranışı test edilecek.
+- [ ] Kargo mesajındaki `Takip No` ve esnaf imzası canlı öncesi müşteriye giden örnek mesajda doğrulanacak.
+
+### 14.3 Uygulama fazları
+- **Faz A (tamamlandı):** Mock/Sandbox sağlayıcı, panel seçimi, gönderim, takip simülasyonu, müşteri bildirimi.
+- **Faz B (canlı öncesi):** Sipariş status/update hata düzeltmeleri, modal özeti, esnaf imzası, bildirim hata görünürlüğü.
+- **Faz C (entegrasyon):** Seçilen taşıyıcının resmi adapter’ı + sandbox’ta gönderi/barkod/takip testi.
+- **Faz D (pilot):** 1-2 test siparişiyle gerçek takip, teslim, iade/iptal ve hata senaryoları.
+- **Faz E (canlı):** Tenant bazlı gerçek kimlik bilgileri, alarm/izleme ve runbook ile açılış.
+
+### 14.4 Kabul kriterleri
+- [ ] Mock dışı gerçek bir taşıyıcı sandbox’ında gönderi oluşturulup takip numarası alınabiliyor.
+- [ ] Sipariş `shipped` durumuna geçiyor, aktif listeden çıkıp geçmiş siparişlerde görünüyor.
+- [ ] Başarısız DB güncellemesinde müşteriye yanlış kargo bildirimi gitmiyor.
+- [ ] Kargola modalında canlı kargo firma adı, il/ilçe, ürün özeti, ödeme bilgisi ve başarılı takip numarası görünüyor.
+- [ ] Müşteri mesajının sonunda esnafın işletme adı yazıyor.
+- [ ] Gerçek takip durumları panel/dashboard ve müşteri bildirimlerine doğru yansıyor.
+- [ ] COD, iptal/iade ve taşıyıcı hata senaryoları test edilmiş.
+- [ ] Canlı API anahtarları repoda yok; loglarda secret/PII yok.

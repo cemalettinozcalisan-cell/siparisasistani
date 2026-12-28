@@ -26,7 +26,7 @@ const CHANNELS = [
 ];
 
 const STATUS_BADGE: Record<string, { label: string; gradient: string }> = {
-  new: { label: 'Yeni', gradient: 'from-violet-500 to-purple-600' },
+  NEW: { label: 'Yeni', gradient: 'from-violet-500 to-purple-600' },
   PAYMENT_WAITING: { label: 'Ödeme Bekliyor', gradient: 'from-orange-500 to-amber-500' },
   PAYMENT_CONFIRMED: { label: 'Ödeme Onaylandı', gradient: 'from-teal-500 to-emerald-500' },
   APPROVED: { label: 'Onaylandı', gradient: 'from-teal-500 to-emerald-500' },
@@ -40,8 +40,12 @@ const STATUS_BADGE: Record<string, { label: string; gradient: string }> = {
   CANCELLED: { label: 'İptal', gradient: 'from-red-500 to-rose-600' },
 };
 
-const ACTIVE_STATUSES = ['new', 'PAYMENT_WAITING'];
+const ACTIVE_STATUSES = ['NEW', 'PAYMENT_WAITING'];
 const HISTORY_STATUSES = ['PAYMENT_CONFIRMED', 'PACKAGING', 'PACKAGED', 'SHIPPED', 'DELIVERED', 'COMPLETED', 'CANCELLED', 'APPROVED', 'PROCESSING', 'PREPARING'];
+
+function normalizeOrderStatus(status: unknown): string {
+  return String(status || '').trim().toUpperCase();
+}
 
 const CARGO_STATUS_BADGE: Record<string, { label: string; gradient: string }> = {
   pending: { label: 'Kargoya Verildi', gradient: 'from-amber-500 to-amber-600' },
@@ -85,6 +89,35 @@ const PAYMENT_STATUS_BADGE: Record<string, { label: string; gradient: string }> 
 };
 
 const COD_METHODS = ['cod', 'cash_on_delivery', 'CASH_ON_DELIVERY', 'Kapıda Nakit', 'Kapıda Kredi Kartı', 'Kapıda Ödeme', 'CASH', 'CARD'];
+
+function isCodMethod(method: unknown): boolean {
+  const value = String(method || '').trim().toLowerCase();
+  if (!value) return false;
+  return COD_METHODS.some((m) => m.toLowerCase() === value) || value.includes('kapida') || value === 'cod' || value === 'cash_on_delivery';
+}
+
+function paymentSummary(order: { payment_method?: string; payment?: string; payment_status?: string }): string {
+  const method = String(order.payment_method || order.payment || '').trim().toLowerCase();
+  if (!method) return 'Belirtilmedi';
+  if (isCodMethod(method)) {
+    const label = /kart|card/.test(method) ? 'Kapıda kredi kartı' : 'Kapıda nakit';
+    return `${label} — teslimatta tahsil edilecek`;
+  }
+  if (['iban', 'havale', 'eft'].includes(method)) {
+    const st = String(order.payment_status || '').trim().toLowerCase();
+    const statusText = st === 'paid' ? 'ödendi' : st === 'dekont_alindi' ? 'dekont alındı' : st === 'awaiting_dekont' ? 'dekont bekliyor' : 'ödeme bekliyor';
+    return `Havale/EFT — ${statusText}`;
+  }
+  return paymentBadge(method).label;
+}
+
+type ShipDialogState = {
+  order: Order;
+  items?: OrderItem[];
+  stage: 'confirm' | 'loading' | 'success' | 'error';
+  trackingNumber?: string;
+  message?: string;
+};
 
 const EDIT_FIELDS: { key: string; label: string }[] = [
   { key: 'customer_name', label: 'Müşteri Ad Soyad' },
@@ -158,8 +191,7 @@ function OrdersPageContent() {
   const [showCargo, setShowCargo] = useState(false);
   const [cargoForm, setCargoForm] = useState({ company: '', tracking: '' });
   const [defaultCargo, setDefaultCargo] = useState<{ company: string; label: string } | null>(null);
-  const [cargoMsg, setCargoMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [cargoBusy, setCargoBusy] = useState(false);
+  const [shipDialog, setShipDialog] = useState<ShipDialogState | null>(null);
   const [cargoCfg, setCargoCfg] = useState<{ price: number; freeEnabled: boolean; freeWeight: number }>({ price: 0, freeEnabled: false, freeWeight: 0 });
   const [showChat, setShowChat] = useState(false);
   const [products, setProducts] = useState<Array<{ productName: string; unit: string; price: number }>>([]);
@@ -250,6 +282,21 @@ function OrdersPageContent() {
   // Sync tab from sidebar clicks (URL changes but component doesn't re-mount)
   useEffect(() => { const tab = searchParams.get('tab') || 'active'; setActiveTab(tab === 'history' ? 'history' : 'active'); }, [searchParams]);
 
+  useEffect(() => {
+    if (!shipDialog || shipDialog.stage !== 'confirm') return;
+    if (shipDialog.items && shipDialog.items.length > 0) return;
+    const orderId = shipDialog.order.id;
+    let alive = true;
+    fetch(`/api/order-items/${orderId}`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!alive || !Array.isArray(data) || data.length === 0) return;
+        setShipDialog((prev) => (prev && prev.order.id === orderId ? { ...prev, items: data as OrderItem[] } : prev));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [shipDialog]);
+
   const loadOrderItems = async (order: Order) => {
     // Check if items already exist on the order
     if (order.items && order.items.length > 0) {
@@ -270,35 +317,37 @@ function OrdersPageContent() {
 
   const selectOrder = (order: Order) => {
     setSelected(order);
+    setItems([]);
     loadOrderItems(order);
   };
 
-  const handleShip = async () => {
-    if (!selected) return;
-    setCargoBusy(true);
-    setCargoMsg(null);
+  const confirmShip = async () => {
+    if (!shipDialog || shipDialog.stage === 'loading' || shipDialog.stage === 'success') return;
+    const order = shipDialog.order;
+    setShipDialog((prev) => (prev ? { ...prev, stage: 'loading', message: undefined } : prev));
     try {
-      // 1) Ön ödemeli siparişlerde ödemeyi onayla (kapıda ödeme DEĞİLSE)
-      const isCod = COD_METHODS.includes(selected.payment_method || selected.payment || '');
-      if (!isCod && selected.status === 'PAYMENT_WAITING') {
-        await fetch(`/api/orders/${selected.id}/status`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ status: 'PAYMENT_CONFIRMED' }) });
+      const isCod = isCodMethod(order.payment_method || order.payment);
+      if (!isCod && normalizeOrderStatus(order.status) === 'PAYMENT_WAITING') {
+        await fetch(`/api/orders/${order.id}/status`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ status: 'PAYMENT_CONFIRMED' }) });
       }
-      // 2) Varsayılan kargo firmasıyla gönderim oluştur (takip kodu API'den gelir)
-      const res = await fetch(`/api/cargo/shipments/${tid}/${selected.id}`, { method: 'POST', headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) {
-        setCargoMsg({ ok: false, text: data.message || 'Kargo gönderimi başarısız.' });
-        setCargoBusy(false);
+      const res = await fetch(`/api/cargo/shipments/${tid}/${order.id}`, { method: 'POST', headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setShipDialog((prev) => (prev ? { ...prev, stage: 'error', message: data?.message || 'Kargo gönderimi başarısız.' } : prev));
         return;
       }
-      setCargoMsg({ ok: true, text: `Kargoya verildi — takip no: ${data.trackingNumber}` });
-      loadOrders();
+      setShipDialog((prev) => (prev ? {
+        ...prev,
+        stage: 'success',
+        trackingNumber: String(data.trackingNumber || ''),
+        message: 'Kargoya verildi',
+      } : prev));
       setSelected(null);
       setShowCargo(false);
+      await loadOrders();
     } catch {
-      setCargoMsg({ ok: false, text: 'Kargo gönderimi başarısız.' });
+      setShipDialog((prev) => (prev ? { ...prev, stage: 'error', message: 'Kargo gönderimi başarısız.' } : prev));
     }
-    setCargoBusy(false);
   };
 
   const handleRevise = async () => {
@@ -347,6 +396,10 @@ function OrdersPageContent() {
     window.open(`/api/print/render/${tid}/${selected.id}`, '_blank');
   };
 
+  const printOrderReceipt = (orderId: string) => {
+    window.open(`/api/print/render/${tid}/${orderId}`, '_blank');
+  };
+
   const closeSlide = () => { setSelected(null); setShowEdit(false); setShowCargo(false); setItems([]); };
 
   const openEdit = () => {
@@ -363,16 +416,17 @@ function OrdersPageContent() {
     setShowEdit(true);
   };
 
-  const isActive = (status: string) => ACTIVE_STATUSES.includes(status);
-  const isHistory = (status: string) => HISTORY_STATUSES.includes(status);
+  const isActive = (status: string) => ACTIVE_STATUSES.includes(normalizeOrderStatus(status));
+  const isHistory = (status: string) => HISTORY_STATUSES.includes(normalizeOrderStatus(status));
 
   const filtered = orders.filter((o) => {
+    const statusKey = normalizeOrderStatus(o.status);
     if (activeTab === 'active' && !isActive(o.status)) return false;
     if (activeTab === 'history' && !isHistory(o.status)) return false;
     if (filterStatus !== 'all') {
-      if (filterStatus === 'payment' && o.status !== 'PAYMENT_WAITING') return false;
-      if (filterStatus === 'approved' && o.status === 'CANCELLED') return false;
-      if (filterStatus === 'cancelled' && o.status !== 'CANCELLED') return false;
+      if (filterStatus === 'payment' && statusKey !== 'PAYMENT_WAITING') return false;
+      if (filterStatus === 'approved' && statusKey === 'CANCELLED') return false;
+      if (filterStatus === 'cancelled' && statusKey !== 'CANCELLED') return false;
     }
     if (search) {
       const q = search.toLowerCase();
@@ -462,7 +516,8 @@ function OrdersPageContent() {
       {/* Order Cards */}
       <div className="flex-1 overflow-y-auto space-y-2 min-h-0">
         {displayOrders.map((o) => {
-          const badge = STATUS_BADGE[o.status] || { label: o.status, gradient: 'from-slate-400 to-slate-500' };
+          const statusKey = normalizeOrderStatus(o.status);
+          const badge = STATUS_BADGE[statusKey] || { label: o.status || 'Bilinmiyor', gradient: 'from-slate-400 to-slate-500' };
           const isWholesale = String(o.source || '').toUpperCase() === 'WHOLESALE';
           // Kanal: önce source (WHATSAPP vb.), bulunamazsa channel (whatsapp) — toptan siparişlerde kanal ayrı görünsün
           const chCfg = CHANNELS.find((c) => c.key === o.source) || CHANNELS.find((c) => c.key.toLowerCase() === String(o.channel || '').toLowerCase());
@@ -471,7 +526,7 @@ function OrdersPageContent() {
             <div key={o.id} onClick={() => selectOrder(o)}
               className={`bg-white dark:bg-slate-800 rounded-xl border px-4 py-3 cursor-pointer hover:shadow-md transition-all ${
                 selected?.id === o.id ? 'ring-2 ring-indigo-400 border-indigo-300 dark:border-indigo-600' : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
-              } ${o.status === 'new' ? 'border-l-4 border-l-emerald-400' : ''}`}>
+              } ${statusKey === 'NEW' ? 'border-l-4 border-l-emerald-400' : ''}`}>
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-bold text-xs text-gray-900 dark:text-white shrink-0">Sipariş No:#{o.order_number}</span>
@@ -586,37 +641,6 @@ function OrdersPageContent() {
                     )}
                   </div>
 
-                  {/* Cargo Ship (active only) */}
-                  {showCargo && activeTab === 'active' && (
-                    <div className="space-y-3 p-3 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg">
-                      <h3 className="text-xs font-bold text-emerald-700 dark:text-emerald-300"><Truck size={14} className="inline mr-1" />Kargoya Ver</h3>
-                      <div className="text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
-                        {defaultCargo ? (
-                          <>
-                            <p>Kargo firması: <b>{defaultCargo.label}</b> <span className="text-emerald-500/70">(varsayılan)</span></p>
-                            <p>Takip kodu gönderim anında API'den otomatik alınır.</p>
-                            {COD_METHODS.includes(selected.payment_method || selected.payment || '') ? (
-                              <p className="text-amber-600 dark:text-amber-400"><Wallet size={12} className="inline mr-1" />Kapıda ödeme — tahsilat teslimatta yapılacaktır.</p>
-                            ) : (
-                              <p>Ödeme onaylanacak ve müşteri kargo bilgisiyle bilgilendirilecek.</p>
-                            )}
-                            {selected.payment_status === 'dekont_alindi' && (
-                              <p className="text-emerald-600 dark:text-emerald-400"><CheckCircle2 size={12} className="inline mr-1" />Müşteri dekont gönderdi — onaylamak için Kargoya Ver'e basın.</p>
-                            )}
-                          </>
-                        ) : (
-                          <p className="text-amber-600 dark:text-amber-400">Kargo entegrasyonu tanımlı değil. Önce <b>Entegrasyonlar → Kargo Entegrasyonları</b>'ndan bir firmaya API anahtarı girin ve <b>Varsayılan Yap</b> ile işaretleyin.</p>
-                        )}
-                      </div>
-                      <button onClick={handleShip} disabled={!defaultCargo || cargoBusy}
-                        className="w-full px-3 py-2 bg-gradient-to-r from-emerald-500 to-emerald-600 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-lg shadow-emerald-500/20">
-                        {cargoBusy ? 'Gönderiliyor...' : <><Truck size={13} className="inline mr-1" />Kargoya Ver</>}
-                      </button>
-                      {cargoMsg && (
-                        <p className={`text-xs font-bold ${cargoMsg.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-500'}`}>{cargoMsg.text}</p>
-                      )}
-                    </div>
-                  )}
                   {/* Cargo Form (history - revise only) */}
                   {showCargo && activeTab === 'history' && (
                     <div className="space-y-2 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
@@ -737,8 +761,8 @@ function OrdersPageContent() {
                   <Printer size={12} /> Yazdır
                 </button>
                 {activeTab === 'active' ? (
-                  <button onClick={() => { setShowCargo(!showCargo); setCargoMsg(null); }}
-                    className={`flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-bold shadow-sm hover:shadow-md hover:brightness-110 transition-all ${showCargo ? 'bg-amber-700 text-white shadow-amber-700/25' : 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-amber-500/25'}`}>
+                  <button onClick={() => setShipDialog({ order: selected, items: [...items], stage: 'confirm' })}
+                    className={`flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-bold shadow-sm hover:shadow-md hover:brightness-110 transition-all ${shipDialog?.order.id === selected.id ? 'bg-amber-700 text-white shadow-amber-700/25' : 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-amber-500/25'}`}>
                     <Truck size={12} /> Kargoya Ver
                   </button>
                 ) : (
@@ -765,6 +789,151 @@ function OrdersPageContent() {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Kargola onay / sonuç penceresi */}
+      {shipDialog && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+          onClick={() => { if (shipDialog.stage !== 'loading') setShipDialog(null); }}
+        >
+          <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
+          <div
+            className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-700">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  <Truck size={16} />
+                </div>
+                <span className="font-semibold text-slate-900 dark:text-white">Kargola</span>
+              </div>
+              {shipDialog.stage !== 'loading' && (
+                <button onClick={() => setShipDialog(null)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700">
+                  <X size={18} />
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-4 p-5">
+              <div className="space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-900/50">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">Sipariş No</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-200">#{shipDialog.order.order_number}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">Müşteri</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">{shipDialog.order.customer_name || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">İl / İlçe</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {[shipDialog.order.customer_district, shipDialog.order.customer_city].filter(Boolean).join(' / ') || '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">Sipariş</span>
+                  <span className="text-right font-semibold text-slate-800 dark:text-slate-200">
+                    {shipDialog.items && shipDialog.items.length > 0
+                      ? shipDialog.items.map((item) => `${Number(item.quantity || 0).toLocaleString('tr-TR')} ${String(item.unit || '').toUpperCase()} ${item.product_name}`.trim()).join(', ')
+                      : 'Ürün bilgisi yükleniyor...'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">Kargo Firması</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">{defaultCargo?.label || 'Tanımlı değil'}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">Ödeme</span>
+                  <span className="text-right font-semibold text-slate-800 dark:text-slate-200">{paymentSummary(shipDialog.order)}</span>
+                </div>
+              </div>
+
+              {shipDialog.stage === 'confirm' && (
+                <>
+                  {!defaultCargo && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                      Kargo entegrasyonu tanımlı değil. Önce Entegrasyonlar → Kargo Entegrasyonları bölümünden bir firma seçip varsayılan yapın.
+                    </p>
+                  )}
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">Bu siparişi kargolamak istiyor musunuz?</p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setShipDialog(null)}
+                      className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Hayır, Vazgeç
+                    </button>
+                    <button
+                      onClick={confirmShip}
+                      disabled={!defaultCargo}
+                      className="flex-1 rounded-lg bg-gradient-to-r from-emerald-500 to-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-emerald-500/20 disabled:opacity-50"
+                    >
+                      Evet, Kargola
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {shipDialog.stage === 'loading' && (
+                <div className="py-4 text-center">
+                  <RefreshCw size={22} className="mx-auto mb-2 animate-spin text-emerald-500" />
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Kargoya veriliyor...</p>
+                </div>
+              )}
+
+              {shipDialog.stage === 'success' && (
+                <div className="space-y-3 text-center">
+                  <CheckCircle2 size={30} className="mx-auto text-emerald-500" />
+                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">Kargoya verildi</p>
+                  {shipDialog.trackingNumber && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 dark:border-emerald-800 dark:bg-emerald-900/20">
+                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400">Takip Numarası</div>
+                      <div className="font-mono text-sm font-bold text-slate-900 dark:text-white">{shipDialog.trackingNumber}</div>
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Sipariş geçmiş siparişlere taşındı; takip numarasını oradan da görebilirsiniz.</p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => printOrderReceipt(shipDialog.order.id)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-slate-500 to-slate-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-slate-500/20 hover:brightness-110"
+                    >
+                      <Printer size={13} /> Fiş Yazdır
+                    </button>
+                    <button
+                      onClick={() => setShipDialog(null)}
+                      className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-xs font-bold text-white hover:bg-slate-700 dark:bg-slate-600 dark:hover:bg-slate-500"
+                    >
+                      Kapat
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {shipDialog.stage === 'error' && (
+                <div className="space-y-3 text-center">
+                  <AlertTriangle size={28} className="mx-auto text-red-500" />
+                  <p className="text-sm font-semibold text-red-600 dark:text-red-400">{shipDialog.message || 'Kargo gönderimi başarısız.'}</p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setShipDialog(null)}
+                      className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Kapat
+                    </button>
+                    <button
+                      onClick={confirmShip}
+                      className="flex-1 rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-amber-500/20"
+                    >
+                      Tekrar Dene
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -103,3 +103,15 @@
 - [ ] WhatsApp + Instagram + telefon smoke testleri tamamlandı
 - [ ] Çok esnaflı WhatsApp grup köprüsü tamamlandı (tenant başına QR/oturum, grup seçimi, izolasyon)
 - [ ] Tek oturumlu test köprüsü canlıda kullanılmayacak; her esnaf kendi hesabıyla bağlanacak
+
+## 9. Kargo Entegrasyonu (Canlıya Geçiş Notları)
+
+- Mock/Sandbox (`Test Kargo / Sandbox`) yalnızca test amaçlıdır; gerçek gönderi, barkod, taşıyıcı takibi ve canlı bildirim için kullanılmaz.
+- İlk gerçek taşıyıcı için resmi API/sandbox hesabı alınacak; MNG ApiZone, Navlungo test veya sözleşmeli taşıyıcı seçenekleri değerlendirilecek.
+- Taşıyıcı adapter’ı resmi dokümana göre yeniden yazılmalı: token/kimlik doğrulama, gönderi oluşturma, barkod/etiket, iptal, takip ve hata kodları.
+- Kargo gönderiminde il/ilçe, ağırlık/desi, ürün adedi, sipariş referansı ve COD tutarı doğrulanmalı; COD dışı ödemelerde `payment_status` yanlışlıkla `paid` yapılmamalı.
+- Sipariş durumu DB enum’undaki `shipped` değeriyle güncellenmeli; DB update başarısızsa müşteriye kargo mesajı gönderilmemeli ve hata loglanmalı.
+- Müşteri kargo mesajının imzası `tenants.company_name` olmalı; boşsa `SiparişAsistanı` fallback kullanılmalı.
+- WhatsApp kargo bildirimi için Meta Live mod / izinli numara / 24 saat dışı template kuralları; Instagram için 24 saat penceresi tamamlanmalı.
+- Gerçek takip URL’si, durum eşlemesi, webhook/polling ve idempotency canlı öncesi test edilmeli.
+- Ayrıntılı kontrol listesi: `docs/canliya-gecis-gerekli-adimlar.md` → **14. Kargo Entegrasyonu Canlıya Geçiş Planı**.

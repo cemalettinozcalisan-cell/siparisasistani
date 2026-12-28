@@ -8,6 +8,7 @@ import { MngProvider } from './providers/mng.provider';
 import { DhlProvider } from './providers/dhl.provider';
 import { SuratProvider } from './providers/surat.provider';
 import { PttProvider } from './providers/ptt.provider';
+import { MockCargoProvider } from './providers/mock.provider';
 import { TimelineModule } from '../timeline/timeline.module';
 import { EventBusModule } from '../event-bus/event-bus.module';
 import { MessagesModule } from '../messages/messages.module';
@@ -28,6 +29,7 @@ import { WhatsAppConversationsService } from '../whatsapp/conversations/conversa
     DhlProvider,
     SuratProvider,
     PttProvider,
+    MockCargoProvider,
   ],
   exports: [CargoTrackingService],
 })

@@ -75,3 +75,14 @@ Deepgram ping timeout / WebSocket kopması olduğunda mevcut production logundan
 ### Ayrıntılı plan
 - `docs/canliya-gecis-gerekli-adimlar.md` → **13. Çok Esnaflı WhatsApp Grup Köprüsü Planı**
 - `docs/notlar.md` → **7. WhatsApp Grup Köprüsü / Çok esnaflı canlı yapı**
+
+## Kargo Entegrasyonu (Canlı Öncesi)
+
+**Durum:** Mock/Sandbox test altyapısı mevcut; gerçek taşıyıcı entegrasyonu planlandı  
+**Tarih:** 2026-12-25  
+**Kapsam:** `apps/api/src/cargo-tracking`, `apps/web/src/app/orders`, panel kargo entegrasyonları
+
+- Mock/Sandbox sağlayıcı yalnızca kendi akışımızı test etmek içindir; canlı gönderi/barkod/takip için gerçek taşıyıcı adapter’ı gerekir.
+- Gerçek taşıyıcı seçimi, resmi API dokümanı, sandbox hesabı, barkod/etiket, desi/ağırlık, COD, iptal/iade, takip webhook/polling ve hata kodları canlı öncesi tamamlanacak.
+- Detaylı plan ve kabul kriterleri: `docs/canliya-gecis-gerekli-adimlar.md` → **14. Kargo Entegrasyonu Canlıya Geçiş Planı**.
+- Kısa operasyon notları: `docs/notlar.md` → **9. Kargo Entegrasyonu (Canlıya Geçiş Notları)**.

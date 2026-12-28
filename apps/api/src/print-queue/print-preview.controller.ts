@@ -31,6 +31,7 @@ export class PrintPreviewController {
 
       const printerType = (settings as Record<string, unknown>)?.printer_type || 'thermal';
       const copies = (settings as Record<string, unknown>)?.printer_copy_count || 1;
+      const tenantName = await this.getTenantName(tenantId);
 
       const mockOrder: Record<string, unknown> = {
         source: 'PHONE',
@@ -43,7 +44,7 @@ export class PrintPreviewController {
         ],
         total_price: 890,
         note: 'Bu bir test fişidir.',
-        tenant_name: 'SiparişAsistanı',
+        tenant_name: tenantName,
         tenant_phone: '0850 000 00 00',
       };
 
@@ -121,7 +122,21 @@ export class PrintPreviewController {
     });
   }
 
+  private async getTenantName(tenantId: string): Promise<string> {
+    try {
+      const { data } = await this.supabase.db
+        .from('tenants')
+        .select('company_name')
+        .eq('id', tenantId)
+        .maybeSingle();
+      return String((data as Record<string, unknown> | null)?.company_name || '').trim() || 'SiparişAsistanı';
+    } catch {
+      return 'SiparişAsistanı';
+    }
+  }
+
   private async getOrderData(tenantId: string, orderId: string): Promise<{ orderData: Record<string, unknown>; items: Record<string, unknown>[] } | null> {
+    const tenantName = await this.getTenantName(tenantId);
     // Try real data first
     try {
       const { data: order } = await this.supabase.db
@@ -141,6 +156,7 @@ export class PrintPreviewController {
             ...order,
             customer_name: (order.customer as Record<string, unknown>)?.name || '',
             customer_phone: (order.customer as Record<string, unknown>)?.phone || '',
+            tenant_name: tenantName,
           },
           items: items || [],
         };
@@ -153,6 +169,7 @@ export class PrintPreviewController {
         ...MOCK_ORDER,
         order_number: `26-${orderId.slice(-4)}`,
         id: orderId,
+        tenant_name: tenantName,
       },
       items: MOCK_ITEMS,
     };
