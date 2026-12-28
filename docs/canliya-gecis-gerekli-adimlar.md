@@ -568,3 +568,11 @@ Her esnaf (tenant) kendi WhatsApp hesabı ve kendi grubuyla izole çalışmalı:
 - [ ] Gerçek takip durumları panel/dashboard ve müşteri bildirimlerine doğru yansıyor.
 - [ ] COD, iptal/iade ve taşıyıcı hata senaryoları test edilmiş.
 - [ ] Canlı API anahtarları repoda yok; loglarda secret/PII yok.
+
+### 14.5 Operasyonel bildirim notları
+- Otomatik fiş yalnızca `ORDER_CREATED` için kuyruğa alınır; diğer sipariş olayları otomatik fiş üretmez. `print_jobs` idempotent olmalı; gerçek yazıcı worker'ı canlı öncesi ayrıca tamamlanmalıdır.
+- Aynı sipariş için tekrar Kargola çağrısı yeni gönderi/bildirim oluşturmamalı; mevcut takip numarası dönmelidir.
+- Kargo müşteri bildirimi başarısızsa modalda uyarı gösterilmeli; WhatsApp/SMS fallback sonuçları loglanmalıdır.
+- Instagram standardı 24 saattir; süre uzatılamaz. `HUMAN_AGENT` yalnızca insan temsilcinin manuel cevabı içindir; otomatik kargo bildirimi için kullanılamaz. 24 saat dışında Instagram atlanır, WhatsApp onaylı şablon/SMS/telefon fallback uygulanır.
+- Verimor SMS gönderimi `GET /v2/send` yerine `POST /v2/send.json` JSON gövdesiyle yapılır; GET 31.12.2026 itibarıyla kapatılacaktır. Şifre URL'e yazılmaz; hata yanıtları düz metin olarak işlenir.
+- Telefon `add_item` aracında ekleme için `mode: "add"`, toplam miktar değişimi için `mode: "set"` kullanılır; mevcut ürün adedi yanlışlıkla sıfırlanmamalıdır.

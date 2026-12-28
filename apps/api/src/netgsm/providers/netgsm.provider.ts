@@ -172,9 +172,17 @@ export class NetgsmProvider implements TelephonyProvider {
         this.logger.warn('Verimor SMS kimligi tanimli degil (VERIMOR_SMS_USERNAME/PASSWORD)');
         return { success: false };
       }
-      const params = new URLSearchParams({ username, password, msg: message, dest: p });
-      if (header) params.set('source_addr', header);
-      const response = await fetch(`https://sms.verimor.com.tr/v2/send?${params.toString()}`, { method: 'GET' });
+      const payload: Record<string, unknown> = {
+        username,
+        password,
+        messages: [{ dest: p, msg: message }],
+      };
+      if (header) payload.source_addr = header;
+      const response = await fetch('https://sms.verimor.com.tr/v2/send.json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
       const text = (await response.text()).trim();
       this.logger.log(`Verimor sendSms -> ${p}: ${response.status} ${text.slice(0, 50)}`);
       if (!response.ok) {

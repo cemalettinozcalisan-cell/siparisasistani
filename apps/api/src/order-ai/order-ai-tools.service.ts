@@ -227,10 +227,11 @@ export class OrderAiToolsService {
         }
         case 'add_item': {
           let product_name = String(args.product_name || args.product || args.name || '').trim();
-          const quantity = Number(String(args.quantity ?? args.qty ?? 1).replace(/[^\d.,]/g, '').replace(',', '.'));
+          const requestedQty = Number(String(args.quantity ?? args.qty ?? 1).replace(/[^\d.,]/g, '').replace(',', '.'));
+          const quantityMode = String(args.mode ?? args.operation ?? 'set').trim().toLowerCase() === 'add' ? 'add' : 'set';
           let unit = normUnit(args.unit || 'KG');
           if (!product_name) return { ok: false, error: 'ürün adı gerekli' };
-          if (!isFinite(quantity) || quantity <= 0) return { ok: false, error: 'miktar pozitif olmalı' };
+          if (!isFinite(requestedQty) || requestedQty <= 0) return { ok: false, error: 'miktar pozitif olmalı' };
           // Sadece "sucuk" denirse çeşit tahmin etme; müşteriye sorulur.
           const rawKey = canonicalizeProductQuery(product_name);
           const hasType = /kangal|sap|acısız|acisiz|acılı|acili|normal|klasik|dana|parmak|kuzu|ceviz|isot|bahar/.test(rawKey);
@@ -268,6 +269,9 @@ export class OrderAiToolsService {
           // eşleşmezse yeni satır ekle. Böylece toparlanma/retry çift satır oluşturmaz, düzeltmeler doğal çalışır.
           const itemKey = normName(product_name) + '|' + unit;
           const existingIdx = d.products.findIndex((p) => normName(p.product_name) + '|' + p.unit === itemKey);
+          const quantity = existingIdx >= 0 && quantityMode === 'add'
+            ? (Number(d.products[existingIdx].quantity) || 0) + requestedQty
+            : requestedQty;
           if (existingIdx >= 0) d.products[existingIdx] = { product_name, quantity, unit };
           else d.products.push({ product_name, quantity, unit });
           // Toplamı KATALOGDAN hesapla (LLM'in kendi hesabına güvenme) → AI bu değeri söylesin.

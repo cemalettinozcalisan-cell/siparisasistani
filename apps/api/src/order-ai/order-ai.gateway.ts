@@ -23,7 +23,7 @@ const ORDER_TOOL: any = {
   description:
     'Musteri siparis islemleri. Siparis alirken SIRAYLA cagir: ' +
     'set_customer {name, phone} (musteri adi/telefonu), ' +
-    'add_item {product_name, quantity, unit} (her urun icin; unit: KG|GR|PAKET|ADET|KOLI|TEPSI), ' +
+    'add_item {product_name, quantity, unit, mode} (her urun icin; unit: KG|GR|PAKET|ADET|KOLI|TEPSI; mode="set" toplam miktari ayarlar, mode="add" mevcut miktara ekler), ' +
     'set_address {address, city, district} (teslimat adresi; il ve ilçe zorunlu), ' +
     'set_payment {payment} (iban|website|paytr|iyzico|cash_on_delivery|kapida_kart), ' +
     'set_payment_info_channel {channel} (IBAN secilince whatsapp|sms kanalini kaydet; confirm_order oncesi zorunlu), ' +

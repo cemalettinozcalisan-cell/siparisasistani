@@ -35,8 +35,14 @@ export class NotificationService implements OnModuleInit {
     });
   }
 
+  private shouldQueuePrintJob(event: SystemEvent): boolean {
+    if (event.type === SystemEvents.ORDER_CREATED) return true;
+    return String(event.payload?.entityType || '').toLowerCase() === 'complaint';
+  }
+
   private async route(event: SystemEvent) {
-    const channels = await this.resolveChannels(event.tenantId);
+    const channels = (await this.resolveChannels(event.tenantId))
+      .filter((channel) => channel !== 'printer' || this.shouldQueuePrintJob(event));
 
     const promises = channels.map(async (channel) => {
       try {
@@ -115,13 +121,26 @@ export class NotificationService implements OnModuleInit {
       case 'printer': {
         const isComplaint = (event.payload.entityType as string) === 'complaint';
         const p = event.payload as Record<string, unknown>;
+        const jobType = isComplaint ? 'complaint' : 'order';
+        const orderId = event.entityId || null;
+        if (orderId) {
+          const { data: existing } = await this.supabase.db
+            .from('print_jobs')
+            .select('id')
+            .eq('tenant_id', event.tenantId)
+            .eq('order_id', orderId)
+            .eq('job_type', jobType)
+            .limit(1)
+            .maybeSingle();
+          if (existing) break;
+        }
         await this.supabase.db.from('print_jobs').insert({
           tenant_id: event.tenantId,
-          order_id: event.entityId,
+          order_id: orderId,
           status: 'pending',
           retry_count: 0,
           max_retries: 3,
-          job_type: isComplaint ? 'complaint' : 'order',
+          job_type: jobType,
           payload: isComplaint ? {
             ticketNumber: p.ticketNumber || '',
             customerName: p.customerName || '',

@@ -117,6 +117,9 @@ type ShipDialogState = {
   stage: 'confirm' | 'loading' | 'success' | 'error';
   trackingNumber?: string;
   message?: string;
+  alreadyShipped?: boolean;
+  customerNotified?: boolean;
+  notificationError?: string;
 };
 
 const EDIT_FIELDS: { key: string; label: string }[] = [
@@ -340,7 +343,10 @@ function OrdersPageContent() {
         ...prev,
         stage: 'success',
         trackingNumber: String(data.trackingNumber || ''),
-        message: 'Kargoya verildi',
+        message: data.alreadyShipped ? 'Sipariş zaten kargoda' : 'Kargoya verildi',
+        alreadyShipped: !!data.alreadyShipped,
+        customerNotified: data.customerNotified !== false,
+        notificationError: data.notificationError ? String(data.notificationError) : undefined,
       } : prev));
       setSelected(null);
       setShowCargo(false);
@@ -888,12 +894,20 @@ function OrdersPageContent() {
               {shipDialog.stage === 'success' && (
                 <div className="space-y-3 text-center">
                   <CheckCircle2 size={30} className="mx-auto text-emerald-500" />
-                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">Kargoya verildi</p>
+                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">{shipDialog.message || 'Kargoya verildi'}</p>
                   {shipDialog.trackingNumber && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 dark:border-emerald-800 dark:bg-emerald-900/20">
                       <div className="text-[11px] text-emerald-600 dark:text-emerald-400">Takip Numarası</div>
                       <div className="font-mono text-sm font-bold text-slate-900 dark:text-white">{shipDialog.trackingNumber}</div>
                     </div>
+                  )}
+                  {shipDialog.alreadyShipped && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Bu sipariş daha önce kargoya verilmiş; yeni gönderi oluşturulmadı.</p>
+                  )}
+                  {shipDialog.customerNotified === false && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-left text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                      Sipariş kargoya verildi ancak müşteri bildirimi gönderilemedi. Takip numarasını müşteriyle manuel paylaşabilirsiniz.
+                    </p>
                   )}
                   <p className="text-xs text-slate-500 dark:text-slate-400">Sipariş geçmiş siparişlere taşındı; takip numarasını oradan da görebilirsiniz.</p>
                   <div className="flex gap-2">

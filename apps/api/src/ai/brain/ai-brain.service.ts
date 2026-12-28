@@ -2816,6 +2816,76 @@ export class AiBrainService {
     return `Tabii efendim, ${this.formatUpsellQty(quantity)} adet için hangi gramajı istersiniz?${options ? ` ${options} seçeneklerimiz var.` : ''}`;
   }
 
+  private freeShippingThresholdLabel(settings: Record<string, unknown> | null | undefined): string {
+    if (settings?.cargo_free_enabled !== true) return '';
+    const type = String(settings.cargo_free_type || 'amount');
+    if (type === 'weight' && Number(settings.cargo_free_weight) > 0) {
+      return `${Number(settings.cargo_free_weight).toLocaleString('tr-TR')} kg`;
+    }
+    if (type === 'quantity' && Number(settings.cargo_free_quantity) > 0) {
+      return `${Number(settings.cargo_free_quantity).toLocaleString('tr-TR')} adet`;
+    }
+    if (Number(settings.cargo_free_threshold) > 0) {
+      return `${Number(settings.cargo_free_threshold).toLocaleString('tr-TR')} TL`;
+    }
+    return '';
+  }
+
+  private async buildSelectedProductReply(params: {
+    input: BrainInput;
+    sessionId: string;
+    sessionState: BrainSessionState;
+    products: { product_name: string; quantity: number; unit?: string }[];
+    targetName: string;
+    quantity: number;
+    unitLabel: string;
+    messageFolded: string;
+    settings: Record<string, unknown> | null | undefined;
+  }): Promise<string> {
+    const { input, sessionId, sessionState, products, targetName, quantity, unitLabel, messageFolded, settings } = params;
+    const offer = await this.maybeBuildPreNameFreeShippingOffer({
+      input,
+      sessionId,
+      sessionState,
+      products,
+      confirmed: false,
+      settings,
+      productsChanged: true,
+      productBlocked: false,
+      infoRequest: false,
+      closingMessage: false,
+    });
+    if (offer) return offer;
+
+    let quote: OrderPricingQuote | null = null;
+    try {
+      const q = await this.pricing.quote(input.tenantId, products);
+      if (q.items.length) quote = q;
+    } catch { /* fiyat özeti alınamazsa devam et */ }
+
+    let priceLine = '';
+    if (quote && quote.total > 0) {
+      const subtotal = Number(quote.subtotal || 0).toLocaleString('tr-TR');
+      const total = Number(quote.total || 0).toLocaleString('tr-TR');
+      const shipping = Number(quote.shipping || 0);
+      const cargoText = quote.free_shipping
+        ? 'Ücretsiz'
+        : shipping > 0
+          ? `${shipping.toLocaleString('tr-TR')} TL`
+          : 'Ücretsiz';
+      priceLine = ` Ürün bedeli: ${subtotal} TL. Kargo: ${cargoText}. Toplam: ${total} TL.`;
+    }
+    const thresholdLabel = this.freeShippingThresholdLabel(settings);
+    const asksCargo = /(kargo|ucret|fiyat|ne\s*kadar|kac\s*para)/i.test(messageFolded);
+    if (quote?.free_shipping && thresholdLabel) {
+      priceLine += ` ${thresholdLabel} ve üzeri siparişlerde kargo ücretsiz.`;
+    } else if (quote && !quote.free_shipping && asksCargo) {
+      priceLine += ` ${await this.buildCargoFeeReply(input.tenantId, products, settings)}`;
+    }
+    const nextStep = this.upsellNextStep(sessionState);
+    return `Tabii efendim, ${this.formatUpsellQty(quantity)} ${unitLabel} ${targetName} seçtiniz.${priceLine}${nextStep ? ' ' + nextStep : ''}`;
+  }
+
   private async maybeHandleUnitClarification(
     input: BrainInput,
     lastMessage: string,
@@ -2857,18 +2927,19 @@ export class AiBrainService {
             });
             sessionState.products = updatedProducts;
             sessionState.unitClarificationPending = undefined;
-            let priceLine = '';
-            try {
-              const quote = await this.pricing.quote(input.tenantId, updatedProducts);
-              if (quote.items.length && quote.total > 0) {
-                priceLine = ` Toplam: ${quote.total.toLocaleString('tr-TR')} TL.`;
-              }
-            } catch { /* fiyat özeti alınamazsa devam et */ }
-            const nextStep = this.upsellNextStep(sessionState);
-            return {
-              ...base,
-              reply: `Tabii efendim, ${this.formatUpsellQty(quantity)} kg ${targetName} seçtiniz.${priceLine}${nextStep ? ' ' + nextStep : ''}`,
-            };
+            const settings = await this.getSettings(input.tenantId);
+            const reply = await this.buildSelectedProductReply({
+              input,
+              sessionId,
+              sessionState,
+              products: updatedProducts,
+              targetName,
+              quantity,
+              unitLabel: 'kg',
+              messageFolded: folded,
+              settings,
+            });
+            return { ...base, reply };
           }
         }
         await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
@@ -2924,18 +2995,19 @@ export class AiBrainService {
         sessionState.products = updatedProducts;
         sessionState.unitClarificationPending = undefined;
 
-        let priceLine = '';
-        try {
-          const quote = await this.pricing.quote(input.tenantId, updatedProducts);
-          if (quote.items.length && quote.total > 0) {
-            priceLine = ` Toplam: ${quote.total.toLocaleString('tr-TR')} TL.`;
-          }
-        } catch { /* fiyat özeti alınamazsa devam et */ }
-        const nextStep = this.upsellNextStep(sessionState);
-        return {
-          ...base,
-          reply: `Tabii efendim, ${this.formatUpsellQty(pending.quantity)} adet ${targetName} seçtiniz.${priceLine}${nextStep ? ' ' + nextStep : ''}`,
-        };
+        const settings = await this.getSettings(input.tenantId);
+        const reply = await this.buildSelectedProductReply({
+          input,
+          sessionId,
+          sessionState,
+          products: updatedProducts,
+          targetName,
+          quantity: pending.quantity,
+          unitLabel: 'adet',
+          messageFolded: folded,
+          settings,
+        });
+        return { ...base, reply };
       }
       if (this.hasExplicitWeightUnit(folded)) {
         await this.patchSessionState(sessionId, { unitClarificationPending: undefined });
@@ -4117,6 +4189,23 @@ export class AiBrainService {
       await this.patchSessionState(sessionId, { upsellPending: undefined });
       sessionState.upsellPending = undefined;
       return null;
+    }
+    if (!negative && sideQuestion && /(kilo|kg|kargo|ucretsiz|bedava|yeter|yapar|yapmiyor|tamamla|ekle)/.test(foldedMessage)) {
+      const unitLabel = this.upsellUnitLabel(pending.unit);
+      const thresholdText = pending.thresholdType === 'quantity'
+        ? `${this.formatUpsellQty(pending.threshold)} adet`
+        : `${this.formatUpsellQty(pending.threshold)} kg`;
+      return {
+        reply: `Efendim, ${this.formatUpsellQty(pending.currentQty)} ${unitLabel} ${pending.productName} yaklaşık ${thresholdText} altında kalıyor; ${thresholdText} ve üzeri için ${this.formatUpsellQty(pending.targetQty)} ${unitLabel} gerekiyor. ${this.formatUpsellQty(pending.targetQty)} ${unitLabel} yapalım mı?`,
+        confidence: 100,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        intent: 'ORDER',
+      };
     }
     if (!negative && (sideQuestion || (!affirmative && !stillOffering))) {
       if (!sideQuestion) {

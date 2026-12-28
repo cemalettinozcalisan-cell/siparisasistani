@@ -115,3 +115,13 @@
 - WhatsApp kargo bildirimi için Meta Live mod / izinli numara / 24 saat dışı template kuralları; Instagram için 24 saat penceresi tamamlanmalı.
 - Gerçek takip URL’si, durum eşlemesi, webhook/polling ve idempotency canlı öncesi test edilmeli.
 - Ayrıntılı kontrol listesi: `docs/canliya-gecis-gerekli-adimlar.md` → **14. Kargo Entegrasyonu Canlıya Geçiş Planı**.
+
+## 10. Bildirim, Fiş ve SMS Operasyon Notları
+
+- Otomatik fiş yalnızca `ORDER_CREATED` olayında kuyruğa alınır; `ORDER_UPDATED`, `ORDER_SHIPPED`, `ORDER_PAYMENT_CONFIRMED` otomatik fiş üretmez. `print_jobs` aynı sipariş/iş türü için tekrar kayıt açmaz. Gerçek yazıcı worker'ı ayrıca tamamlanmalıdır.
+- Kargo sonrası fiş `Fiş Yazdır` ile manuel açılır; esnaf adı `tenants.company_name`, kargo firması ve `Takip No` fişte gösterilir.
+- Sipariş zaten `shipped`/`delivered` ve takip numarası varsa tekrar Kargola yeni gönderi ve bildirim oluşturmaz; mevcut takip numarası döner.
+- Kargo müşteri bildirimi başarısızsa modalda uyarı gösterilir; WhatsApp/SMS fallback sonucu da kontrol edilir.
+- Instagram DM standardı 24 saattir; süre keyfi uzatılamaz. `HUMAN_AGENT` yalnızca insan temsilcinin manuel cevabı içindir; otomatik kargo bildirimi için kullanılmaz. 24 saat dışında Instagram atlanır, WhatsApp/SMS fallback denenir.
+- Verimor SMS gönderimi `POST https://sms.verimor.com.tr/v2/send.json` JSON gövdesiyle yapılır (`messages: [{ dest, msg }]`). Kapatılan `GET /v2/send` kullanılmaz; şifre URL'e yazılmaz. `/v2/balance` sağlık kontrolü ayrı değerlendirilir.
+- Telefon `add_item` aracında `mode: "add"` mevcut miktara ekler; varsayılan `set` toplam miktarı değiştirir. "Bir sap daha" gibi eklemelerde eski adedin sıfırlanmaması için bu ayrım kullanılmalıdır.

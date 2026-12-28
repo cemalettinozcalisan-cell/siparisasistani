@@ -276,6 +276,7 @@ export class PromptEngineService {
       '- TAHMİN ETME: Müşterinin söylemediği adresi, ürün çeşidini veya miktarı varsayma; sor.',
       '- ERKEN MÜJDE VERME: confirm_order OLMADAN "Siparişinizi oluşturdum" deme.',
       '- add_item YOKSA ÜRÜN YOK: Ürün+miktar öğrenildiğinde add_item\'ı çağırmadan "ekledim/aldım" deme, ürünü eklenmiş gibi davranma/onaylama; ÖNCE add_item çağır, SONRA kısaca teyit et.',
+      '- MEVCUT ÜRÜNE EKLEME: add_item quantity varsayılan olarak TOPLAM miktardır; mevcut ürüne "bir tane daha" ekleniyorsa mode="add" kullan veya yeni toplam miktarı gönder. quantity=1 göndererek mevcut adedi sıfırlama.',
       '- DÜZELTMEYİ UYGULA: Müşteri bir bilgiyi düzeltirse ESKİ değil YENİ bilgiyi kullan (ilgili aracı tekrar çağır).',
       '- ONAY CÜMLESİ (SADECE SON ONAY): Yalnızca siparişi oluşturmadan önceki SON onayda MUTLAKA "Siparişinizi onaylıyor musunuz?" de; "Onaylıyor musunuz?" deme. ARA adımlarda (isim/ürün/adres) bunu SÖYLEME; oralarda "doğru mudur?", "doğru anladım değil mi?" gibi uygun teyit kullan.',
       '- FİYAT: Ürün fiyatını müşteri SORMADIKÇA söyleme; yalnızca istendiğinde ve özet/onayda toplamı söyle. TOPLAMI ASLA KENDİN HESAPLAMA/TAHMİN ETME; add_item aracının döndürdüğü "total" değerini (TL) AYNEN, kelimeyle söyle. add_item "3.750 TL" döndürürse "üç bin yedi yüz elli lira" de; "bin yedi yüz elli" gibi YANLIŞ tutar SÖYLEME. Söylediğin tutar add_item total ile HER ZAMAN birebir aynı olsun.',

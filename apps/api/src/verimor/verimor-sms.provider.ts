@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 
 /**
  * Verimor SMS API istemcisi.
- * Gönderim: GET https://sms.verimor.com.tr/v2/send
+ * Gönderim: POST https://sms.verimor.com.tr/v2/send.json
  * Bakiye:  GET https://sms.verimor.com.tr/v2/balance
  */
 @Injectable()
@@ -33,14 +33,17 @@ export class VerimorSmsProvider {
         this.logger.warn('Verimor SMS kimligi tanimli degil (VERIMOR_SMS_USERNAME/PASSWORD)');
         return { success: false };
       }
-      const params = new URLSearchParams({
+      const payload: Record<string, unknown> = {
         username: this.username,
         password: this.password,
-        msg: message,
-        dest: this.normalize(phone),
+        messages: [{ dest: this.normalize(phone), msg: message }],
+      };
+      if (this.header) payload.source_addr = this.header;
+      const res = await fetch(`${this.base}/send.json`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
-      if (this.header) params.set('source_addr', this.header);
-      const res = await fetch(`${this.base}/send?${params.toString()}`, { method: 'GET' });
       const text = (await res.text()).trim();
       this.logger.log(`Verimor SMS -> ${this.normalize(phone)}: ${res.status} ${text.slice(0, 60)}`);
       if (!res.ok) return { success: false };

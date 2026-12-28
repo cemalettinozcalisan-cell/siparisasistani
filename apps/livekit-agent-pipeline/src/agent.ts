@@ -454,11 +454,12 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
     llm.tool({
       name: 'add_item',
       description:
-        'Siparise urun ekler ve sunucu toplamini dondurur. Musteri urun+miktar soyleyince VEYA fiyat/hesap sorunca hemen cagir. product_name katalogdaki TAM urun adi olmali. unit: kg|paket|adet|sap|koli|tepsi. Sap sucuk adet/tane/sap/bag/kangal istenirse SAP gramaj secenegini secip PAKET olarak ekle. Fiyati yalnizca bu aracin total degerinden soyle; kendi hesaplama yapma. Tek turda yalnizca bu araci cagir.',
+        'Siparise urun ekler ve sunucu toplamini dondurur. Musteri urun+miktar soyleyince VEYA fiyat/hesap sorunca hemen cagir. product_name katalogdaki TAM urun adi olmali. unit: kg|paket|adet|sap|koli|tepsi. Sap sucuk adet/tane/sap/bag/kangal istenirse SAP gramaj secenegini secip PAKET olarak ekle. quantity varsayilan olarak toplam miktardir; mevcut urune ek yapiliyorsa ("bir sap daha", "1 tane daha") mode="add" kullan. Fiyati yalnizca bu aracin total degerinden soyle; kendi hesaplama yapma. Tek turda yalnizca bu araci cagir.',
       parameters: z.object({
         product_name: z.string().describe('Katalogdaki tam urun adi'),
-        quantity: z.number().describe('Miktar (sayi)'),
+        quantity: z.number().describe('Miktar (sayi); mode=set ise toplam miktar, mode=add ise eklenecek miktar'),
         unit: z.string().optional().describe('kg|paket|adet|sap|koli|tepsi'),
+        mode: z.enum(['set', 'add']).optional().describe('set: toplam miktari ayarla (varsayilan), add: mevcut miktara ekle'),
       }),
       execute: async (args) => call('add_item', args as Record<string, unknown>),
     }),
