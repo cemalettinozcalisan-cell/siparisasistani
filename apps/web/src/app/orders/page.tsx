@@ -47,6 +47,20 @@ function normalizeOrderStatus(status: unknown): string {
   return String(status || '').trim().toUpperCase();
 }
 
+function formatLocationName(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toLocaleUpperCase('tr-TR') + word.slice(1))
+    .join(' ');
+}
+
+function formatLocationPair(district: unknown, city: unknown): string {
+  return [formatLocationName(district), formatLocationName(city)].filter(Boolean).join(' / ');
+}
+
 const CARGO_STATUS_BADGE: Record<string, { label: string; gradient: string }> = {
   pending: { label: 'Kargoya Verildi', gradient: 'from-amber-500 to-amber-600' },
   in_transit: { label: 'Kargoda', gradient: 'from-cyan-500 to-cyan-600' },
@@ -567,7 +581,7 @@ function OrdersPageContent() {
                 {o.cargo_status && CARGO_STATUS_BADGE[o.cargo_status] && (
                   <span className={`inline-flex items-center gap-1 text-[10px] font-bold text-white px-1.5 py-0.5 rounded-full bg-gradient-to-r ${CARGO_STATUS_BADGE[o.cargo_status].gradient} shadow-sm shadow-cyan-500/25`}>{CARGO_STATUS_BADGE[o.cargo_status].label}</span>
                 )}
-                {([o.customer_district, o.customer_city].filter(Boolean).join(' / ')) && <span className="flex items-center gap-0.5"><MapPin size={11} /> {[o.customer_district, o.customer_city].filter(Boolean).join(' / ')}</span>}
+                {formatLocationPair(o.customer_district, o.customer_city) && <span className="flex items-center gap-0.5"><MapPin size={11} /> {formatLocationPair(o.customer_district, o.customer_city)}</span>}
                 {o.customer_note && <span className="text-amber-500 truncate"><MapPin size={11} /> {o.customer_note.substring(0, 30)}</span>}
               </div>
             </div>
@@ -597,7 +611,7 @@ function OrdersPageContent() {
                     <div className="font-bold text-gray-900 dark:text-white text-lg">{selected.customer_name || '—'}</div>
                     {selected.customer_phone && <div className="text-gray-500"><Phone size={14} className="inline mr-1" />{selected.customer_phone}</div>}
                 {selected.customer_address && <div className="text-gray-500"><MapPin size={14} className="inline mr-1" />{selected.customer_address}</div>}
-                {([selected.customer_district, selected.customer_city].filter(Boolean).join(' / ')) && <div className="text-gray-500"><MapPin size={14} className="inline mr-1 text-blue-400" />{[selected.customer_district, selected.customer_city].filter(Boolean).join(' / ')}</div>}
+                {formatLocationPair(selected.customer_district, selected.customer_city) && <div className="text-gray-500"><MapPin size={14} className="inline mr-1 text-blue-400" />{formatLocationPair(selected.customer_district, selected.customer_city)}</div>}
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-900 rounded-lg p-3">
                     {selected.customer_company && <div><span className="text-gray-400">Firma:</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_company}</span></div>}
@@ -837,7 +851,7 @@ function OrdersPageContent() {
                 <div className="flex justify-between gap-3">
                   <span className="text-slate-400">İl / İlçe</span>
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {[shipDialog.order.customer_district, shipDialog.order.customer_city].filter(Boolean).join(' / ') || '—'}
+                    {formatLocationPair(shipDialog.order.customer_district, shipDialog.order.customer_city) || '—'}
                   </span>
                 </div>
                 <div className="flex justify-between gap-3">

@@ -86,3 +86,15 @@ Deepgram ping timeout / WebSocket kopması olduğunda mevcut production logundan
 - Gerçek taşıyıcı seçimi, resmi API dokümanı, sandbox hesabı, barkod/etiket, desi/ağırlık, COD, iptal/iade, takip webhook/polling ve hata kodları canlı öncesi tamamlanacak.
 - Detaylı plan ve kabul kriterleri: `docs/canliya-gecis-gerekli-adimlar.md` → **14. Kargo Entegrasyonu Canlıya Geçiş Planı**.
 - Kısa operasyon notları: `docs/notlar.md` → **9. Kargo Entegrasyonu (Canlıya Geçiş Notları)**.
+
+## Telefon AI Gecikme, TTS ve LLM Notları (Canlı Öncesi / İzleme)
+
+**Durum:** Test aşamasında mevcut ayarlar korunuyor; bu notlardaki değişiklikler ertelendi.
+**Tarih:** 2026-12-29
+**Kapsam:** `apps/livekit-agent-pipeline`, Fish Audio, DeepSeek, canlı geçiş kontrolleri
+
+- **Fish Audio modelleri:** `s2.1-pro` (ücretli) ve `s2.1-pro-free` (0$, fair-use) aynı S2.1 Pro alt modelini kullanır. Ücretli sürüm TTFA/DPA garantilidir; ücretsiz sürümde bu garantiler yoktur ve yalnızca varsayılan hız/ses seviyesi kabul edilir. Fish dokümanları `s2.1-pro-free` yerine yeni `s3-pro-free` adlandırmasını önerir; mevcut kod test aşamasında değiştirilmedi.
+- **Mevcut test kararı:** Fish 402/kredi bitimi durumunda fallback zinciri (`Fish paid → Fish s2.1-pro-free → OpenAI TTS`) ile devam edilir; kodda değişiklik yapılmadı. Canlıya geçerken Fish bakiyesi yüklenecek veya ücretli/ücretsiz model kararı netleştirilecek; 402/401/429 fallback davranışı gerçek aramada doğrulanacak.
+- **DeepSeek gecikmesi:** Şu an değişiklik yapılmadı; telefon araması tekrar edilip gözlemlenecek. Gecikme sürerse DeepSeek API/network/kota kontrolü, Gemini fallback / `PIPELINE_LLM=gemini` testi ve `llmTtftMs` / `APIConnectionError` sayılarının karşılaştırması yapılacak.
+- **Deterministik post-tool cevaplar:** `confirm_order` ve `set_birthday` sonrası kısa şablon cevaplar ertelendi. Bu değişiklik yalnızca tool sonrası ikinci LLM beklemesini azaltır; `confirm_order` öncesi ilk model kararını hızlandırmaz. İleride feature flag ve telefon testiyle değerlendirilecek.
+- **Event loop / EOU:** Şu an değişiklik yok. Gecikme tekrar ederse CPU profili/trace ile blok noktaları bulunacak, senkron iş yükü async'e alınacak; EOU yalnızca sık 2,5 sn gecikme görülürse erken kesme riski test edilerek ayarlanacak.

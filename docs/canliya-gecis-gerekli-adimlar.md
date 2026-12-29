@@ -576,3 +576,10 @@ Her esnaf (tenant) kendi WhatsApp hesabı ve kendi grubuyla izole çalışmalı:
 - Instagram standardı 24 saattir; süre uzatılamaz. `HUMAN_AGENT` yalnızca insan temsilcinin manuel cevabı içindir; otomatik kargo bildirimi için kullanılamaz. 24 saat dışında Instagram atlanır, WhatsApp onaylı şablon/SMS/telefon fallback uygulanır.
 - Verimor SMS gönderimi `GET /v2/send` yerine `POST /v2/send.json` JSON gövdesiyle yapılır; GET 31.12.2026 itibarıyla kapatılacaktır. Şifre URL'e yazılmaz; hata yanıtları düz metin olarak işlenir.
 - Telefon `add_item` aracında ekleme için `mode: "add"`, toplam miktar değişimi için `mode: "set"` kullanılır; mevcut ürün adedi yanlışlıkla sıfırlanmamalıdır.
+
+### 14.6 Telefon AI / TTS / LLM Canlı Öncesi Notları
+- Fish Audio `s2.1-pro` ve `s2.1-pro-free` aynı S2.1 Pro modelidir; ücretli sürüm TTFA/DPA garantili, ücretsiz sürüm 0$ / fair-use ve garantisizdir. Test aşamasında fallback zinciri (`Fish paid → Fish free → OpenAI TTS`) korunuyor.
+- [ ] Canlıya geçerken Fish Audio bakiyesi yüklendi veya ücretli/ücretsiz model kararı verildi; Fish 402/401/429 fallback davranışı gerçek aramada doğrulandı.
+- [ ] DeepSeek gecikmesi tekrar ederse API/network/kota kontrolü yapıldı; Gemini fallback / `PIPELINE_LLM=gemini` testi ve `llmTtftMs` / `APIConnectionError` karşılaştırması kaydedildi.
+- [ ] `confirm_order` / `set_birthday` sonrası deterministik kısa cevap ihtiyacı gözden geçirildi (şu an ertelendi; tool öncesi ilk LLM beklemesini çözmediği unutulmamalı).
+- [ ] Event loop blokları (`eventLoopBlockedCount` / `eventLoopMaxLagMs`) ve EOU süreleri (`eouMs`) canlı izleme panosunda takip ediliyor; tekrar ederse CPU profili/async iş yükü planı uygulanacak.

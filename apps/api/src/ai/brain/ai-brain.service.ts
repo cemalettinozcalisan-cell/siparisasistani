@@ -29,7 +29,7 @@ import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../..
 import { foldTr, isDekontSent } from '../../common/text-normalize';
 import { normalizeWebsiteUrl } from '../../common/website';
 import { customerSalutation, inferCustomerGender } from '../../common/customer-salutation';
-import { addressMissingPrompt, addressUnknownNote, expandAddressAbbreviations, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
+import { addressMissingPrompt, addressUnknownNote, expandAddressAbbreviations, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, softMissingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
 
 export interface BrainInput {
   tenantId: string;
@@ -83,6 +83,7 @@ interface BrainSessionState {
   phone?: string;
   address?: string;
   addressUnknownParts?: AddressMissingPart[];
+  doorNumberAsked?: boolean;
   city?: string;
   district?: string;
   payment?: string;
@@ -389,6 +390,7 @@ export class AiBrainService {
       sessionState.paymentGroup = undefined;
       sessionState.address = undefined;
       sessionState.addressUnknownParts = [];
+      sessionState.doorNumberAsked = false;
       sessionState.city = undefined;
       sessionState.district = undefined;
       sessionState.freeShippingUpsellSuggested = false;
@@ -413,6 +415,7 @@ export class AiBrainService {
         paymentGroup: undefined,
         address: '',
         addressUnknownParts: [],
+        doorNumberAsked: false,
         city: '',
         district: '',
         freeShippingUpsellSuggested: false,
@@ -920,7 +923,7 @@ export class AiBrainService {
     if (unknownAddressNote) {
       parsed.notes = [String(parsed.notes || '').trim(), unknownAddressNote].filter(Boolean).join(' ');
     }
-    const knownUnknownParts = input.channel === 'instagram'
+    const knownUnknownParts = (input.channel === 'instagram' || input.channel === 'whatsapp')
       ? Array.from(
           new Set([...(sessionState.addressUnknownParts || []), ...unknownAddressPartsFromContext(lastMessage, lastAssistantText)]),
         )
@@ -993,6 +996,7 @@ export class AiBrainService {
       businessConfirmed,
       knownUnknownParts,
       optionalBuildingDetails: input.channel === 'whatsapp',
+      softDoorNumber: input.channel === 'whatsapp' || input.channel === 'instagram',
     });
     const addressComplete = !!address && missingAddress.length === 0;
     const orderFlow = !!(parsed.products?.length || wantsNew || wantsUpdate || updateRequest);
@@ -1190,6 +1194,23 @@ export class AiBrainService {
       parsed.reply = freeShippingOfferReply;
     }
 
+    let softDoorPrompted = false;
+    if (
+      (input.channel === 'whatsapp' || input.channel === 'instagram') &&
+      !orderContextId && !sessionState.orderTargetId &&
+      orderFlow && completeName && !nameMissing && !addressBlocked && addressComplete &&
+      !closingMessage && !infoRequest && !quantityMissing && !productBlocked &&
+      !preliminaryFreeShippingOffer && !freeShippingOfferReply &&
+      !sessionState.doorNumberAsked &&
+      softMissingAddressParts(address, { lastMessage, knownUnknownParts }).includes('kapı no')
+    ) {
+      parsed.confirmed = false;
+      parsed.reply = 'Teslimat adresinizde kapı no eksik görünüyor; biliyor musunuz? Bilmiyorsanız sorun değil, kuryeye not düşerim.';
+      softDoorPrompted = true;
+      await this.patchSessionState(sessionId, { doorNumberAsked: true });
+      sessionState.doorNumberAsked = true;
+    }
+
     const validation = this.validator.validate({
       customer: validatorCustomer,
       products: parsed.products,
@@ -1289,6 +1310,22 @@ export class AiBrainService {
       }
     }
 
+    if (softDoorPrompted) {
+      return {
+        reply: parsed.reply || 'Teslimat adresinizde kapı no eksik görünüyor; biliyor musunuz? Bilmiyorsanız sorun değil, kuryeye not düşerim.',
+        confidence: parsed.confidence || 0,
+        orderCreated: false,
+        sessionId,
+        needsHuman: false,
+        maintenanceMode: false,
+        afterHours: false,
+        duplicateWarning,
+        providerUsed,
+        ...routingFields,
+        complaintCreated,
+      };
+    }
+
     // Step 11: Order Engine (only if validated + confirmed)
     // TOPTAN: AI, ürünlerde tanımlı wholesale_price'ı kullanarak müşteri onayıyla
     // normal sipariş gibi kurar (source=WHOLESALE). Esnafa ayrıca sormaz.
@@ -1357,6 +1394,17 @@ export class AiBrainService {
         try {
           const orderInput = this.parser.toOrderInput(parsed, input.channel);
           orderInput.customer.phone = orderInput.customer.phone || effectivePhone || input.phone;
+          const doorNoteNeeded = (input.channel === 'whatsapp' || input.channel === 'instagram') && (
+            knownUnknownParts.includes('kapı no') ||
+            softMissingAddressParts(address, { lastMessage, knownUnknownParts }).includes('kapı no')
+          );
+          if (doorNoteNeeded) {
+            const doorNote = 'Kapı no bilinmiyor; kurye arayacak.';
+            const existingNote = String(orderInput.notes || '').trim();
+            if (!existingNote.toLocaleLowerCase('tr-TR').includes(doorNote.toLocaleLowerCase('tr-TR'))) {
+              orderInput.notes = [existingNote, doorNote].filter(Boolean).join(' ');
+            }
+          }
           const updatable = this.isOrderUpdatable({ status: orderStatus, cargoStatus });
           if (!updatable) {
             return {
@@ -1655,6 +1703,17 @@ export class AiBrainService {
           const existingNote = String(orderInput.notes || '').trim();
           if (!existingNote.includes(QR_PAYMENT_NOTE)) {
             orderInput.notes = [existingNote, QR_PAYMENT_NOTE].filter(Boolean).join(' ');
+          }
+        }
+        const doorNoteNeeded = (input.channel === 'whatsapp' || input.channel === 'instagram') && (
+          knownUnknownParts.includes('kapı no') ||
+          softMissingAddressParts(address, { lastMessage, knownUnknownParts }).includes('kapı no')
+        );
+        if (doorNoteNeeded) {
+          const doorNote = 'Kapı no bilinmiyor; kurye arayacak.';
+          const existingNote = String(orderInput.notes || '').trim();
+          if (!existingNote.toLocaleLowerCase('tr-TR').includes(doorNote.toLocaleLowerCase('tr-TR'))) {
+            orderInput.notes = [existingNote, doorNote].filter(Boolean).join(' ');
           }
         }
         const order = await this.orderEngine.process(orderInput, input.tenantId);
@@ -4471,12 +4530,6 @@ export class AiBrainService {
       sessionId,
       settings,
     );
-    if (existingOrderId && todayCargoQuestion) {
-      await this.supabase.db
-        .from('orders')
-        .update({ customer_note: lastMessage })
-        .eq('id', existingOrderId);
-    }
     const parts: string[] = [];
     const lastAssistant = [...input.messages]
       .reverse()
@@ -4689,6 +4742,7 @@ export class AiBrainService {
       businessConfirmed: sessionState.businessConfirmed === true,
       knownUnknownParts: sessionState.addressUnknownParts || [],
       optionalBuildingDetails: input.channel === 'whatsapp',
+      softDoorNumber: input.channel === 'whatsapp' || input.channel === 'instagram',
     });
     if (missingAddress.length) return null;
 

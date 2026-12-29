@@ -40,6 +40,9 @@
 
 - STT fallback kapalı; Deepgram `language: tr`, `detectLanguage: false`. Telefon çok dil ve ses karışması/adres değişikliği konusu ayrı faza bırakıldı; canlı geçişte dokunulmayacak.
 - TTS fallback zinciri: Fish paid → Fish `s2.1-pro-free` → OpenAI TTS. Fish 402/401/429 ve kredi durumu izlenmeli.
+- Fish `s2.1-pro` ile `s2.1-pro-free` aynı S2.1 Pro alt modelidir; ücretli sürüm TTFA/DPA garantili, ücretsiz sürüm 0$ ve fair-use olup bu garantiler yoktur. Test aşamasında fallback zinciriyle devam ediliyor; canlıya geçerken Fish bakiyesi yüklenecek / ücretli-ücretsiz model kararı verilecek. Fish dokümanları yeni `s3-pro-free` adını öneriyor; kod şimdilik değiştirilmedi.
+- DeepSeek gecikmesi şu an için değiştirilmedi. Tekrar ederse DeepSeek API/network/kota kontrolü, Gemini fallback / `PIPELINE_LLM=gemini` testi ve `llmTtftMs` / `APIConnectionError` karşılaştırması yapılacak.
+- `confirm_order` / `set_birthday` sonrası deterministik kısa cevaplar ertelendi; ileride flag ve telefon testiyle değerlendirilecek. Event loop / EOU şu an değiştirilmiyor; tekrarlarsa profil ve ölçüm sonrası ele alınacak.
 - Pipeline `apps/livekit-agent-pipeline`; mevcut watchdog yapısı korunuyor. Canlıda tercihen derlenmiş JS ile ve yeterli worker sayısıyla çalıştırılmalı.
 - Telefon hattı ve sipariş akışı değişikliklerinden sonra mutlaka telefon smoke testi yapılmalı.
 

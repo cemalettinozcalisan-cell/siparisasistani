@@ -86,12 +86,15 @@ Bu dosya canlıya geçişten önce baştan sona kontrol edilir. Her madde tamaml
 - [ ] Telefon siparişi, not ve kargo sorusu test edildi
 - [ ] Telefon koduna/ayarlarına canlı geçiş sırasında gereksiz dokunulmadı
 - [ ] TTS/STT sağlayıcı anahtarları ve kotaları kontrol edildi
+- [ ] Fish Audio bakiyesi yüklendi / ücretli-ücretsiz model kararı verildi; 402 fallback doğrulandı
 
 ## 8. AI ve Dış Servisler
 
 - [ ] DeepSeek/OpenAI/Gemini anahtarları ve kotaları kontrol edildi
 - [ ] LiveKit, Deepgram, ElevenLabs/Fish/OpenAI TTS anahtarları doğru
+- [ ] DeepSeek gecikmesi tekrar ederse Gemini fallback / `llmTtftMs` karşılaştırması yapıldı
 - [ ] AI yanıt gecikmesi kabul edilebilir seviyede
+- [ ] Event loop ve EOU metrikleri canlı izlemede takip ediliyor
 - [ ] Özet/memnuniyet analizi çalışıyor; varsayılan `Normal` davranışı doğrulandı
 - [ ] Sentry ve log seviyesi üretim için ayarlı
 

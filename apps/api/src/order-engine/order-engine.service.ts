@@ -6,6 +6,7 @@ import { WhatsAppConversationsService } from '../whatsapp/conversations/conversa
 import { OutboundService } from '../messages/outbound.service';
 import { ProductLookupService } from '../common/product-lookup.service';
 import { normalizeTrPhone, phoneVariants } from '../common/phone';
+import { formatAddressWithLocation, formatTrLocationName } from '../common/address';
 import { OrderPricingService } from './order-pricing.service';
 
 const PREPAID_METHODS = ['iban', 'paytr', 'iyzico', 'website'];
@@ -27,7 +28,13 @@ export class OrderEngineService {
     private readonly pricing: OrderPricingService,
   ) {}
 
+  private normalizeLocation(input: AiOrderInput): void {
+    if (input.customer?.city) input.customer.city = formatTrLocationName(input.customer.city);
+    if (input.customer?.district) input.customer.district = formatTrLocationName(input.customer.district);
+  }
+
   async process(input: AiOrderInput, tenantId: string): Promise<OrderResult> {
+    this.normalizeLocation(input);
     const steps = {
       customerResolution: async () => this.resolveCustomer(input, tenantId),
       orderCreation: async (customerId: string) =>
@@ -77,7 +84,7 @@ export class OrderEngineService {
       name: input.customer.name,
       phone,
 
-      address: [input.customer.address, input.customer.district].filter(Boolean).join(', ') || null,
+      address: formatAddressWithLocation(input.customer.address, input.customer.district, input.customer.city) || null,
       city: input.customer.city || null,
       company_name: input.customer.company_name || null,
       identity_number: input.customer.identity_number || null,
@@ -134,7 +141,7 @@ export class OrderEngineService {
         customer_note: input.notes || null,
         customer_name: input.customer.name || null,
         customer_phone: customerPhone || null,
-        customer_address: [input.customer.address, input.customer.district].filter(Boolean).join(', ') || null,
+        customer_address: formatAddressWithLocation(input.customer.address, input.customer.district, input.customer.city) || null,
         customer_city: input.customer.city || null,
         customer_district: input.customer.district || null,
       })
@@ -223,6 +230,7 @@ export class OrderEngineService {
     tenantId: string,
     options: { emitEvent?: boolean } = {},
   ): Promise<OrderResult> {
+    this.normalizeLocation(input);
     // Kargoya verilmiş/teslim edilmiş/iptal sipariş güncellenemez.
     const { data: currentOrder } = await this.supabase.db
       .from('orders')
@@ -255,9 +263,11 @@ export class OrderEngineService {
     const customerNote = [prevNote, notesToAdd, editNote].filter(Boolean).join(' | ');
 
     const newPayment = this.normalizePayment(input.payment);
-    const newAddress = input.customer?.address || String(old.customer_address || '');
     const newCity = input.customer?.city || String(old.customer_city || '');
     const newDistrict = input.customer?.district || String(old.customer_district || '');
+    const newAddress = input.customer?.address
+      ? formatAddressWithLocation(input.customer.address, newDistrict, newCity)
+      : String(old.customer_address || '');
     const newName = input.customer?.name || String(old.customer_name || '');
     const newPhone = normalizeTrPhone(input.customer?.phone || String(old.customer_phone || ''));
 

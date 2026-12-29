@@ -20,6 +20,8 @@ export interface AddressValidationOptions {
   knownUnknownParts?: AddressMissingPart[];
   /** WhatsApp/metin kanalinda apartman, kapi no ve kat/daire zorunlu degil. */
   optionalBuildingDetails?: boolean;
+  /** Metin kanallarinda kapi no zorunlu degil; ayrica sorulup not dusulur. */
+  softDoorNumber?: boolean;
 }
 
 const BUSINESS_PLACE = /apartman|apartman[ıi]|blok|site|han|plaza|apt|avm|residence|rezidans/;
@@ -53,6 +55,21 @@ export function isBusinessAddressText(text: string): boolean {
 
 function mentionsBusinessPlace(text: string): boolean {
   return isBusinessAddressText(text);
+}
+
+export function hasDoorNumber(address?: string): boolean {
+  return /(no|numara|kap[ıi]|nu)\s*[:.]?\s*\d+/i.test(normalize(address));
+}
+
+export function softMissingAddressParts(
+  address: string | undefined,
+  options: Pick<AddressValidationOptions, 'lastMessage' | 'knownUnknownParts'> = {},
+): AddressMissingPart[] {
+  if (!normalize(address) || hasDoorNumber(address)) return [];
+  const lastMessage = normalize(options.lastMessage || '');
+  const knownUnknown = new Set(options.knownUnknownParts || []);
+  if (knownUnknown.has('kapı no') || (lastMessage && unknownFor('kapı no', lastMessage))) return [];
+  return ['kapı no'];
 }
 
 function unknownFor(missing: AddressMissingPart, lastMessage: string): boolean {
@@ -116,7 +133,7 @@ export function missingAddressParts(
   if (!/(sokak|cadde|bulvar|sok\.|cad\.|bul\.|\bsk\b|\bsok\b|\bcd\b|\bcad\b|\bblv\b|\bbul\b)/i.test(a)) missing.push('sokak/cadde');
   if (!options.optionalBuildingDetails) {
   if (!BUSINESS_PLACE.test(a)) missing.push('apartman/işyeri');
-  if (!/(no|numara|kap[ıi]|nu)\s*[:.]?\s*\d+/i.test(a)) missing.push('kapı no');
+  if (!options.softDoorNumber && !hasDoorNumber(a)) missing.push('kapı no');
   if (!/(?:\bkat\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*kat\b|\bdaire\b\s*[:.]?\s*[0-9a-zçğıöşü]+|[0-9]+\s*\.?\s*daire\b)/i.test(a)) {
     missing.push('kat/daire');
   }
@@ -160,6 +177,16 @@ export function addressUnknownNote(lastMessage: string, lastAssistant?: string):
     notes.push('Kat/daire bilinmiyor; kurye arayacak.');
   }
   return notes.join(' ');
+}
+
+export function formatTrLocationName(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toLocaleUpperCase('tr-TR') + word.slice(1))
+    .join(' ');
 }
 
 /** Adres + ilçe + ili, aynı bilgiyi tekrar etmeden birleştirir. */
