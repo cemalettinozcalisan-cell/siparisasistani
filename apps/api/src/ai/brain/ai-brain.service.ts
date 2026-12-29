@@ -4190,7 +4190,7 @@ export class AiBrainService {
       sessionState.upsellPending = undefined;
       return null;
     }
-    if (!negative && sideQuestion && /(kilo|kg|kargo|ucretsiz|bedava|yeter|yapar|yapmiyor|tamamla|ekle)/.test(foldedMessage)) {
+    if (!negative && sideQuestion && /(kilo|kg|kac\s*(paket|adet)|yeter|yapar|yapmiyor|tamamla|ekle)/.test(foldedMessage)) {
       const unitLabel = this.upsellUnitLabel(pending.unit);
       const thresholdText = pending.thresholdType === 'quantity'
         ? `${this.formatUpsellQty(pending.threshold)} adet`
