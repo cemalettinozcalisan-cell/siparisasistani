@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SupabaseService } from '../common/supabase.client';
 import { OrderEngineService } from '../order-engine/order-engine.service';
-import { OrderPricingService } from '../order-engine/order-pricing.service';
+import { OrderPricingService, type FreeShippingOffer } from '../order-engine/order-pricing.service';
 import { OrderValidatorService } from '../ai/conversation/validator/validator';
 import { OutboundService } from '../messages/outbound.service';
 import { ComplaintProcessorService } from '../complaint-processor/complaint-processor.service';
@@ -280,11 +280,25 @@ export class OrderAiToolsService {
           try {
             total = await this.orderEngine.calculateTotal({ products: d.products } as AiOrderInput, tenantId);
           } catch { /* yoksay */ }
-          let quote: { subtotal: number; shipping: number; total: number; free_shipping: boolean; items: unknown[] } | null = null;
+          let quote: {
+            subtotal: number;
+            shipping: number;
+            total: number;
+            free_shipping: boolean;
+            free_shipping_offer: FreeShippingOffer | null;
+            items: unknown[];
+          } | null = null;
           let hasPendingPricing = false;
           try {
             const q = await this.pricing.quote(tenantId, d.products);
-            quote = { subtotal: q.subtotal, shipping: q.shipping, total: q.total, free_shipping: q.free_shipping, items: q.items };
+            quote = {
+              subtotal: q.subtotal,
+              shipping: q.shipping,
+              total: q.total,
+              free_shipping: q.free_shipping,
+              free_shipping_offer: q.free_shipping_offer,
+              items: q.items,
+            };
             total = q.total;
             hasPendingPricing = q.items.some((item) => item.pricing === 'pending');
           } catch { /* yoksay */ }
@@ -297,6 +311,7 @@ export class OrderAiToolsService {
               total,
               pricing,
               quote,
+              freeShippingOffer: quote?.free_shipping_offer || null,
               pricingNote: 'total kargo dahildir; kargo tekrar EKLENMEZ. Urun bedeli quote.subtotal, kargo quote.shipping.',
             },
           };
@@ -450,6 +465,9 @@ export class OrderAiToolsService {
               void this.sendOrderSummaryToCustomer(tenantId, d, order);
             }
           }
+          const deliveredPaymentChannel = String(
+            paymentInfo?.channel || d.paymentInfoDeliveryChannel || d.paymentInfoChannel || '',
+          );
           return {
             ok: true,
             result: {
@@ -459,7 +477,10 @@ export class OrderAiToolsService {
               total: order.total_price,
               status: order.status,
               updated: alreadyCreated,
-              askBirthday: true,
+              askBirthday: !isIban,
+              birthdayDeferredTo: isIban
+                ? (deliveredPaymentChannel === 'sms' ? 'whatsapp_link' : 'whatsapp_dekont')
+                : null,
               paymentInfoChannel: d.paymentInfoChannel || null,
               paymentInfoDeliveryChannel: paymentInfo?.channel || d.paymentInfoDeliveryChannel || null,
               paymentInfoSent: paymentInfo ? paymentInfo.sent : null,
@@ -773,6 +794,8 @@ export class OrderAiToolsService {
   private async buildSmsPaymentMessage(tenantId: string, d: Draft, waLink: string): Promise<string> {
     const tl = (n: any) => Number(n || 0).toLocaleString('tr-TR');
     const ctx = await this.getPaymentMessageContext(tenantId, d);
+    const isIbanSms = String(d.payment || '').toLowerCase() === 'iban' && d.paymentInfoChannel === 'sms';
+    const linkLabel = isIbanSms ? "Doğum günü sürprizimiz için WhatsApp'tan devam" : "WhatsApp'tan devam";
     return [
       `Sayın ${d.customer.name || 'müşterimiz'}, #${d.order?.orderNumber || '-'} numaralı siparişiniz alındı.`,
       `Ürünler: ${ctx.itemsText}`,
@@ -781,7 +804,7 @@ export class OrderAiToolsService {
       ctx.accountHolder ? `Hesap Sahibi: ${ctx.accountHolder}` : '',
       ctx.iban ? `IBAN: ${ctx.iban}` : '',
       `Açıklama: #${d.order?.orderNumber || '-'}`,
-      waLink ? `WhatsApp'tan devam: ${waLink}` : '',
+      waLink ? `${linkLabel}: ${waLink}` : '',
     ].filter(Boolean).join('\n');
   }
 
@@ -790,15 +813,20 @@ export class OrderAiToolsService {
     if (!tenantPhone || !d.order?.orderNumber) return '';
     const target = this.toIntlPhone(tenantPhone);
     if (!target) return '';
-    const text = `Merhaba, #${d.order.orderNumber} numaralı siparişimin özetini ve havale/EFT bilgilerini alabilir miyim?`;
+    const isIbanSms = String(d.payment || '').toLowerCase() === 'iban' && d.paymentInfoChannel === 'sms';
+    const text = isIbanSms
+      ? `Merhaba, #${d.order.orderNumber} numaralı siparişim için doğum günü sürprizinizden yararlanmak istiyorum.`
+      : `Merhaba, #${d.order.orderNumber} numaralı siparişimin özetini ve havale/EFT bilgilerini alabilir miyim?`;
     return `https://wa.me/${target}?text=${encodeURIComponent(text)}`;
   }
 
-  private async linkWhatsAppSession(tenantId: string, d: Draft): Promise<void> {
+  private async linkWhatsAppSession(tenantId: string, d: Draft, paymentChannel?: 'whatsapp' | 'sms'): Promise<void> {
     try {
       const phone = String(d.customer.phone || '').replace(/[^\d]/g, '');
       const orderId = d.order?.orderId;
       if (!phone || !orderId) return;
+      const effectivePaymentChannel = paymentChannel || d.paymentInfoChannel || 'whatsapp';
+      const askBirthdayViaWhatsApp = String(d.payment || '').toLowerCase() === 'iban' && effectivePaymentChannel === 'sms';
       const { data: active } = await this.supabase.db
         .from('conversation_sessions')
         .select('id, session_data')
@@ -811,6 +839,8 @@ export class OrderAiToolsService {
       const sessionData = {
         orderTargetId: orderId,
         paymentInfoChannel: d.paymentInfoChannel || null,
+        birthdayAskViaWhatsApp: askBirthdayViaWhatsApp,
+        birthdayAskViaWhatsAppOrderId: askBirthdayViaWhatsApp ? orderId : null,
         customerName: d.customer.name || '',
         products: d.products,
         address: d.customer.address || '',
@@ -1298,13 +1328,13 @@ export class OrderAiToolsService {
       const body = await this.buildPaymentMessage(tenantId, d);
       const wa = await this.sendWhatsAppPaymentInfo(tenantId, phone, body, d.order.orderId, d);
       if (wa.success) {
-        await this.linkWhatsAppSession(tenantId, d);
+        await this.linkWhatsAppSession(tenantId, d, 'whatsapp');
         return { sent: true, channel: 'whatsapp', status: 'sent', fallback: false };
       }
       this.logger.warn(`WhatsApp hesap bilgisi gönderilemedi, SMS fallback deneniyor: ${wa.error || ''}`);
       const sms = await this.sendSmsWithRetries(tenantId, phone, smsBody, d.order.orderId);
       if (sms.success) {
-        await this.linkWhatsAppSession(tenantId, d);
+        await this.linkWhatsAppSession(tenantId, d, 'sms');
         this.logger.log(`Hesap bilgisi SMS fallback ile gönderildi: #${d.order.orderNumber}`);
         return { sent: true, channel: 'sms', status: 'fallback_sent', fallback: true };
       }
@@ -1327,7 +1357,7 @@ export class OrderAiToolsService {
 
     const sms = await this.sendSmsWithRetries(tenantId, phone, smsBody, d.order.orderId);
     if (sms.success) {
-      await this.linkWhatsAppSession(tenantId, d);
+      await this.linkWhatsAppSession(tenantId, d, 'sms');
       return { sent: true, channel: 'sms', status: 'sent', fallback: false };
     }
     await this.escalatePaymentInfo(tenantId, d, 'delivery_failed', sms.error || '');

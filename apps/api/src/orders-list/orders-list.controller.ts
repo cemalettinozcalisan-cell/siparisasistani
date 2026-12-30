@@ -302,8 +302,11 @@ export class OrdersListController {
       }
     }
 
-    if (manualPayment) {
-      orderFields.payment_status = /iban|havale|eft/i.test(manualPayment) ? 'awaiting_dekont' : 'waiting';
+    if (manualPayment && !Object.prototype.hasOwnProperty.call(body, 'payment_status')) {
+      const paymentChanged = !snapshotOrder || !samePayment(snapshotOrder.payment_method, manualPayment);
+      if (paymentChanged) {
+        orderFields.payment_status = /iban|havale|eft/i.test(manualPayment) ? 'awaiting_dekont' : 'waiting';
+      }
     }
 
     // Update customer record if fields exist

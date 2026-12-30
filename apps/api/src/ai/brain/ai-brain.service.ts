@@ -110,6 +110,8 @@ interface BrainSessionState {
   };
   postDekontInfoPending?: boolean;
   postDekontInfoOrderId?: string;
+  birthdayAskViaWhatsApp?: boolean;
+  birthdayAskViaWhatsAppOrderId?: string | null;
   productInfoFallbackAsked?: boolean;
   productImageRequestAsked?: boolean;
   productImageTicketCreated?: boolean;
@@ -550,6 +552,16 @@ export class AiBrainService {
         intent: 'PRODUCT_INFO',
       };
     }
+
+    const smsOriginBirthdayReply = await this.maybeHandleSmsOriginBirthday(
+      input,
+      lastMessage,
+      sessionId,
+      sessionState,
+      orderContextId,
+      duplicateWarning,
+    );
+    if (smsOriginBirthdayReply) return smsOriginBirthdayReply;
 
     const cancelReply = await this.maybeHandleCancellation(
       input,
@@ -4823,6 +4835,75 @@ export class AiBrainService {
     const summary = await this.buildReadyOrderSummaryFromState(input, sessionState, sessionOrderId);
     return {
       reply: [reply, paymentClarification, summary].filter(Boolean).join('\n\n'),
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
+  }
+
+  /**
+   * Telefon IBAN + SMS secilen sipariste dogum gunu sorusunu WhatsApp linki
+   * uzerinden bir kez sorar. WhatsApp kanalina ve yalnizca linkten gelen
+   * mesaja/kisiye ozel kalir; dekont ve diger siparis akislarina dokunmaz.
+   */
+  private async maybeHandleSmsOriginBirthday(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    sessionState: BrainSessionState,
+    orderContextId?: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel !== 'whatsapp' || !sessionState.birthdayAskViaWhatsApp) return null;
+
+    const flaggedOrderId = sessionState.birthdayAskViaWhatsAppOrderId || sessionState.orderTargetId || orderContextId;
+    if (!flaggedOrderId) return null;
+    if (orderContextId && flaggedOrderId !== orderContextId) return null;
+
+    const clearPending = async (): Promise<void> => {
+      await this.patchSessionState(sessionId, {
+        birthdayAskViaWhatsApp: false,
+        birthdayAskViaWhatsAppOrderId: null,
+      });
+      sessionState.birthdayAskViaWhatsApp = false;
+      sessionState.birthdayAskViaWhatsAppOrderId = null;
+    };
+
+    const { data: orderRow } = await this.supabase.db
+      .from('orders')
+      .select('order_number, payment_method, status')
+      .eq('id', flaggedOrderId)
+      .maybeSingle();
+    const order = (orderRow || {}) as Record<string, unknown>;
+    if (
+      !orderRow ||
+      String(order.payment_method || '').toLowerCase() !== 'iban' ||
+      String(order.status || '').toLowerCase() === 'cancelled'
+    ) {
+      await clearPending();
+      return null;
+    }
+
+    const folded = foldTr(lastMessage);
+    const orderNumber = String(order.order_number || '').trim();
+    const matchesOrderNumber = !!orderNumber && lastMessage.includes(orderNumber);
+    const birthdayCue = /(dogum|surpriz|indirim|hediye|birthday)/i.test(folded);
+    if (!matchesOrderNumber && !birthdayCue) return null;
+
+    const phone = String(sessionState.phone || input.phone || '').trim();
+    if (phone && await this.hasKnownBirthday(input.tenantId, phone).catch(() => false)) {
+      await clearPending();
+      return null;
+    }
+
+    await clearPending();
+    return {
+      reply: 'Doğum gününüzde size özel bir indirimimiz var. Doğum tarihinizi gün, ay ve yıl olarak paylaşır mısınız?',
       confidence: 100,
       orderCreated: false,
       sessionId,

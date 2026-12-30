@@ -955,7 +955,7 @@ export default defineAgent({
           });
         }
         if (action === 'confirm_order' && r.ok) {
-          birthdayPending = true;
+          birthdayPending = r.result?.askBirthday !== false;
           birthdayNudged = false;
           lastToolAt = 0;
           callMetrics.orderCreated = true;

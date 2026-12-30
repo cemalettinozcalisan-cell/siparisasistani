@@ -22,6 +22,14 @@ export interface OrderPricingLine {
   wholesale_applied: boolean;
 }
 
+export interface FreeShippingOffer {
+  kind: 'weight' | 'quantity';
+  current: number;
+  target: number;
+  threshold_label: string;
+  message: string;
+}
+
 export interface OrderPricingQuote {
   items: OrderPricingLine[];
   subtotal: number;
@@ -30,6 +38,7 @@ export interface OrderPricingQuote {
   shipping: number;
   total: number;
   free_shipping: boolean;
+  free_shipping_offer: FreeShippingOffer | null;
 }
 
 /**
@@ -76,6 +85,13 @@ export class OrderPricingService {
     const settings = await this.getShippingSettings(tenantId);
     const freeShipping = this.isFreeShipping(settings, subtotal, totalWeightKg, totalQuantity);
     const shipping = freeShipping ? 0 : Number(settings.cargo_default_price || 0) || 0;
+    const freeShippingOffer = this.buildFreeShippingOffer(
+      settings,
+      freeShipping,
+      totalWeightKg,
+      totalQuantity,
+      items,
+    );
 
     return {
       items,
@@ -85,6 +101,7 @@ export class OrderPricingService {
       shipping: this.round(shipping),
       total: this.round(subtotal + shipping),
       free_shipping: freeShipping,
+      free_shipping_offer: freeShippingOffer,
     };
   }
 
@@ -231,6 +248,54 @@ export class OrderPricingService {
 
   private roundWeight(value: number): number {
     return Math.round((Number(value) || 0) * 1000) / 1000;
+  }
+
+  private buildFreeShippingOffer(
+    settings: Record<string, unknown>,
+    freeShipping: boolean,
+    totalWeightKg: number,
+    totalQuantity: number,
+    items: OrderPricingLine[],
+  ): FreeShippingOffer | null {
+    if (freeShipping || !settings.cargo_free_enabled) return null;
+    if (!items.length || items.some((item) => item.pricing === 'pending')) return null;
+
+    const type = String(settings.cargo_free_type || 'amount');
+    const formatNumber = (value: number): string =>
+      Number(value).toLocaleString('tr-TR', { maximumFractionDigits: 3 });
+
+    if (type === 'weight') {
+      const threshold = Number(settings.cargo_free_weight || 0);
+      const shortfall = threshold - totalWeightKg;
+      if (threshold > 0 && shortfall > 0 && shortfall <= 1 + 1e-9) {
+        const label = `${formatNumber(threshold)} kg`;
+        return {
+          kind: 'weight',
+          current: totalWeightKg,
+          target: threshold,
+          threshold_label: label,
+          message: `İsterseniz ${label} ve üzeri alımlarda kargo ücretsiz oluyor; siparişinizi ${label} yapalım mı?`,
+        };
+      }
+      return null;
+    }
+
+    if (type === 'quantity') {
+      const threshold = Number(settings.cargo_free_quantity || 0);
+      const shortfall = threshold - totalQuantity;
+      if (threshold > 0 && shortfall > 0 && shortfall <= 1 + 1e-9) {
+        const label = `${formatNumber(threshold)} adet`;
+        return {
+          kind: 'quantity',
+          current: totalQuantity,
+          target: threshold,
+          threshold_label: label,
+          message: `İsterseniz ${label} ve üzeri siparişlerde kargo ücretsiz oluyor; siparişinizi ${formatNumber(threshold)} adede tamamlayalım mı?`,
+        };
+      }
+    }
+
+    return null;
   }
 
   private isFreeShipping(
