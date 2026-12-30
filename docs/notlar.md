@@ -45,6 +45,8 @@
 - `confirm_order` / `set_birthday` sonrası deterministik kısa cevaplar ertelendi; ileride flag ve telefon testiyle değerlendirilecek. Event loop / EOU şu an değiştirilmiyor; tekrarlarsa profil ve ölçüm sonrası ele alınacak.
 - Pipeline `apps/livekit-agent-pipeline`; mevcut watchdog yapısı korunuyor. Canlıda tercihen derlenmiş JS ile ve yeterli worker sayısıyla çalıştırılmalı.
 - Telefon hattı ve sipariş akışı değişikliklerinden sonra mutlaka telefon smoke testi yapılmalı.
+- IVR: aydınlatma metni için `*` (yıldız), sipariş için `1` tuşu kullanılır. `assets/opening.pcm` bu talimatla güncellenmelidir; `IVR_OPENING_AUDIO=true` iken metin değişikliği tek başına yeterli olmaz.
+- Metin kanallarında göreli doğum günü ifadeleri (`bugün`, `yarın`, `haftaya salı` vb.) `birth_date` alanına yazılmaz; tam gün/ay/yıl istenir.
 
 ## 5. Oturum Pencereleri ve Kanal Ayarları
 

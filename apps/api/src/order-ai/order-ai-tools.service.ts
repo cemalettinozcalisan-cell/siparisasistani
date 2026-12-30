@@ -1362,7 +1362,7 @@ export class OrderAiToolsService {
         `Ürünler: ${items}`,
         `Toplam: ${tl(order.total_price)} TL`,
         address ? `Teslimat: ${address}` : '',
-        isIban ? 'Dekontu ilettiğinizde siparişinizi onaylayıp kargoya verelim.' : 'Bilgi için bizi arayabilirsiniz. Afiyet olsun!',
+        isIban ? 'Dekontu ilettiğinizde siparişinizi onaylayıp kargoya verelim.' : 'Şimdiden afiyet olsun efendim, en kısa zamanda tekrar görüşmek üzere; hoşça kalın.',
       ].filter(Boolean).join('\n');
       await this.sendWhatsappThenSms(tenantId, phone, body, d.order?.orderId);
     } catch { /* yoksay */ }

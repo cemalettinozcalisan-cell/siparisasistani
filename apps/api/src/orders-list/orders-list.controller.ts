@@ -8,7 +8,35 @@ import { normalizeTrPhone } from '../common/phone';
 import { cleanOptionalText } from '../common/optional-text';
 import { humanizeOrderFields } from '../common/order-update-labels';
 import { OrderEngineService } from '../order-engine/order-engine.service';
+import { normalizePayment } from '../ai/order-normalize';
 import type { AiOrderInput, OrderChannel, PaymentMethod } from '@siparis/types';
+
+function sameText(a: unknown, b: unknown): boolean {
+  return cleanOptionalText(a).toLocaleLowerCase('tr-TR') === cleanOptionalText(b).toLocaleLowerCase('tr-TR');
+}
+
+function samePhone(a: unknown, b: unknown): boolean {
+  return normalizeTrPhone(String(a || '')) === normalizeTrPhone(String(b || ''));
+}
+
+function sameDigits(a: unknown, b: unknown): boolean {
+  return cleanOptionalText(a).replace(/[^\d]/g, '') === cleanOptionalText(b).replace(/[^\d]/g, '');
+}
+
+function samePayment(a: unknown, b: unknown): boolean {
+  const left = normalizePayment(a) || cleanOptionalText(a).toLocaleLowerCase('tr-TR');
+  const right = normalizePayment(b) || cleanOptionalText(b).toLocaleLowerCase('tr-TR');
+  return left === right;
+}
+
+function sameItems(a: Record<string, unknown>[], b: Record<string, unknown>[]): boolean {
+  if (a.length !== b.length) return false;
+  const sig = (items: Record<string, unknown>[]) => items
+    .map((it) => `${cleanOptionalText(it.product_name).toLocaleLowerCase('tr-TR')}|${Number(it.quantity) || 0}|${cleanOptionalText(it.unit).toLowerCase()}|${Number(it.unit_price) || 0}`)
+    .sort()
+    .join(';');
+  return sig(a) === sig(b);
+}
 
 @UseGuards(TenantGuard)
 @Controller('orders-list')
@@ -174,6 +202,22 @@ export class OrdersListController {
       : null;
     const manualPayment = String(body.payment_method || '').trim();
     const engineHandled = !!manualItems || !!manualPayment;
+    let snapshotOrder: Record<string, unknown> | null = null;
+    let snapshotCustomer: Record<string, unknown> | null = null;
+    let snapshotItems: Record<string, unknown>[] = [];
+    try {
+      const { data: oldOrder } = await this.supabase.db
+        .from('orders').select('*').eq('tenant_id', tenantId).eq('id', id).maybeSingle();
+      snapshotOrder = (oldOrder as Record<string, unknown> | null) || null;
+      if (snapshotOrder?.customer_id) {
+        const { data: oldCustomer } = await this.supabase.db
+          .from('customers').select('*').eq('id', snapshotOrder.customer_id).maybeSingle();
+        snapshotCustomer = (oldCustomer as Record<string, unknown> | null) || null;
+      }
+      const { data: oldItems } = await this.supabase.db
+        .from('order_items').select('product_name, quantity, unit, unit_price').eq('order_id', id);
+      snapshotItems = (oldItems as Record<string, unknown>[] | null) || [];
+    } catch { /* fark hesabı için snapshot opsiyoneldir */ }
     if (engineHandled) {
       const { data: current, error: currentError } = await this.supabase.db
         .from('orders')
@@ -314,26 +358,55 @@ export class OrdersListController {
       data = current as Record<string, unknown> | null;
     }
     if (data) {
-      const changedFields = Object.keys(body).filter((k) => k !== 'tenant_id' && k !== 'id');
-      const changedFieldLabels = humanizeOrderFields(changedFields);
-      this.eventBus.emit(
-        SystemEvents.ORDER_UPDATED,
-        tenantId,
-        {
-          orderId: id,
-          orderNumber: (data as any).order_number,
-          customerName: (data as any).customer_name,
-          channel: (data as any).channel,
-          city: (data as any).customer_city || '',
-          district: (data as any).customer_district || '',
-          totalPrice: (data as any).total_price,
-          changedFields,
-          changeSummary: `Panelden güncellendi: ${changedFieldLabels.join(', ')}`,
-          changeKey: `panel:${changedFields.join(',')}:${Math.floor(Date.now() / 60000)}`,
-          description: `#${(data as any).order_number} - ${(data as any).customer_name || ''} - Panelden güncellendi`,
-        },
-        id,
-      );
+      const oldOrder = snapshotOrder || {};
+      const oldCustomer = snapshotCustomer || {};
+      const hasBody = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+      const changedFields: string[] = [];
+      const addChange = (key: string, changed: boolean) => { if (changed) changedFields.push(key); };
+
+      if (hasBody('customer_name')) addChange('customer_name', !sameText(body.customer_name, oldCustomer.name || oldOrder.customer_name));
+      if (hasBody('customer_phone')) addChange('customer_phone', !samePhone(body.customer_phone, oldOrder.customer_phone || oldCustomer.phone));
+      if (hasBody('customer_city')) addChange('customer_city', !sameText(body.customer_city, oldOrder.customer_city || oldCustomer.city));
+      if (hasBody('customer_district')) addChange('customer_district', !sameText(body.customer_district, oldOrder.customer_district || oldCustomer.district));
+      if (hasBody('customer_address')) addChange('customer_address', !sameText(body.customer_address, oldOrder.customer_address || oldCustomer.address));
+      if (hasBody('customer_company')) addChange('customer_company', !sameText(body.customer_company, oldCustomer.company_name));
+      if (hasBody('customer_identity')) addChange('customer_identity', !sameDigits(body.customer_identity, oldCustomer.identity_number));
+      if (hasBody('customer_tax_office') || hasBody('tax_office')) {
+        const taxOffice = hasBody('customer_tax_office') ? body.customer_tax_office : body.tax_office;
+        addChange('customer_tax_office', !sameText(taxOffice, oldCustomer.tax_office));
+      }
+      if (hasBody('customer_note')) addChange('customer_note', !sameText(body.customer_note, oldOrder.customer_note || oldOrder.notes));
+      if (hasBody('customer_birthday')) addChange('customer_birthday', !sameText(body.customer_birthday, oldCustomer.birth_date));
+      if (hasBody('payment_method')) addChange('payment_method', !samePayment(body.payment_method, oldOrder.payment_method));
+      if (hasBody('items')) {
+        const nextItems = Array.isArray(body.items) ? body.items as Record<string, unknown>[] : [];
+        addChange('items', !sameItems(snapshotItems, nextItems));
+      }
+      for (const key of ['status', 'payment_status', 'cargo_company', 'cargo_status', 'tracking_number']) {
+        if (hasBody(key)) addChange(key, !sameText(body[key], oldOrder[key]));
+      }
+
+      if (changedFields.length > 0) {
+        const changedFieldLabels = humanizeOrderFields(changedFields);
+        this.eventBus.emit(
+          SystemEvents.ORDER_UPDATED,
+          tenantId,
+          {
+            orderId: id,
+            orderNumber: (data as any).order_number,
+            customerName: oldOrder.customer_name || (data as any).customer_name,
+            channel: (data as any).channel,
+            city: (data as any).customer_city || '',
+            district: (data as any).customer_district || '',
+            totalPrice: (data as any).total_price,
+            changedFields,
+            changeSummary: `Panelden güncellendi: ${changedFieldLabels.join(', ')}`,
+            changeKey: `panel:${changedFields.join(',')}:${Math.floor(Date.now() / 60000)}`,
+            description: `#${(data as any).order_number} - ${(data as any).customer_name || ''} - Panelden güncellendi`,
+          },
+          id,
+        );
+      }
 
       if (String(orderFields.status || '').toLowerCase() === 'cancelled') {
         this.eventBus.emit(

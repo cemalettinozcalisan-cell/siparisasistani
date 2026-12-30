@@ -27,6 +27,17 @@ function escapeHtml(value: unknown): string {
     .replace(/"/g, '&quot;');
 }
 
+function calculateTotals(order: Record<string, unknown>, items: Record<string, unknown>[]) {
+  const subtotal = items.reduce(
+    (sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0),
+    0,
+  );
+  const orderTotal = Number(order.total_price || 0);
+  const total = orderTotal > 0 ? orderTotal : subtotal;
+  const shipping = Math.max(0, total - subtotal);
+  return { subtotal, shipping, total };
+}
+
 @Injectable()
 export class PrintFormatService {
   generateThermal(order: Record<string, unknown>, items: Record<string, unknown>[]) {
@@ -58,18 +69,22 @@ export class PrintFormatService {
       '─── ÜRÜNLER ───',
     ];
 
-    let total = 0;
     for (const item of items) {
       const name = String(item.product_name || '');
       const qty = Number(item.quantity || 0);
       const unit = String(item.unit || '');
       const price = Number(item.unit_price || 0);
       const itemTotal = qty * price;
-      total += itemTotal;
       lines.push(`${qty} ${unit} ${name} ${itemTotal.toLocaleString('tr-TR')} TL`);
     }
 
-    lines.push('', `Toplam: ${total.toLocaleString('tr-TR')} TL`);
+    const totals = calculateTotals(order, items);
+    lines.push(
+      '',
+      `Ara Toplam: ${totals.subtotal.toLocaleString('tr-TR')} TL`,
+      `Kargo: ${totals.shipping > 0 ? `${totals.shipping.toLocaleString('tr-TR')} TL` : 'Ücretsiz'}`,
+      `Toplam: ${totals.total.toLocaleString('tr-TR')} TL`,
+    );
 
     const paymentNote = String(order.payment_note || '');
     if (paymentNote) {
@@ -98,7 +113,7 @@ export class PrintFormatService {
     const rows = items.map((item) =>
       `<tr><td>${escapeHtml(item.product_name)}</td><td>${escapeHtml(item.quantity)} ${escapeHtml(item.unit)}</td><td>${Number(item.unit_price || 0).toLocaleString('tr-TR')} TL</td><td>${(Number(item.quantity || 0) * Number(item.unit_price || 0)).toLocaleString('tr-TR')} TL</td></tr>`
     ).join('');
-    const total = items.reduce((s, item) => s + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+    const totals = calculateTotals(order, items);
     const note = String(order.customer_note || order.notes || '');
     const paymentNote = String(order.payment_note || '');
 
@@ -112,7 +127,9 @@ export class PrintFormatService {
   table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}
   th{background:#1a56db;color:#fff;padding:8px 10px;text-align:left}
   td{padding:8px 10px;border-bottom:1px solid #e5e7eb}
-  .total{font-size:16px;font-weight:bold;text-align:right;margin-top:12px;padding-top:8px;border-top:2px solid #1a56db}
+  .totals{margin-top:12px;padding-top:8px;border-top:2px solid #1a56db;font-size:13px}
+  .totals div{display:flex;justify-content:space-between;padding:3px 0}
+  .totals .total{font-size:16px;font-weight:bold;padding-top:6px;border-top:1px solid #e5e7eb}
   .note{background:#fef3c7;padding:8px 12px;border-radius:6px;margin-top:12px;font-size:12px}
   .footer{margin-top:30px;font-size:11px;color:#9ca3af;text-align:center;border-top:1px solid #e5e7eb;padding-top:12px}
 </style></head><body>
@@ -129,7 +146,11 @@ export class PrintFormatService {
   <strong>Adres:</strong> ${escapeHtml(order.customer_address || '-')}
 </div>
 <table><thead><tr><th>Ürün</th><th>Miktar</th><th>Birim Fiyat</th><th>Tutar</th></tr></thead><tbody>${rows}</tbody></table>
-<div class="total">Toplam: ${total.toLocaleString('tr-TR')} TL</div>
+<div class="totals">
+  <div><span>Ara Toplam</span><span>${totals.subtotal.toLocaleString('tr-TR')} TL</span></div>
+  <div><span>Kargo</span><span>${totals.shipping > 0 ? `${totals.shipping.toLocaleString('tr-TR')} TL` : 'Ücretsiz'}</span></div>
+  <div class="total"><span>Toplam</span><span>${totals.total.toLocaleString('tr-TR')} TL</span></div>
+</div>
 ${paymentNote ? `<div class="note">💳 ${escapeHtml(paymentNote)}</div>` : ''}
 ${note ? `<div class="note">📝 Müşteri Notu: ${escapeHtml(note)}</div>` : ''}
 <div class="footer">${safeTenantName}</div>

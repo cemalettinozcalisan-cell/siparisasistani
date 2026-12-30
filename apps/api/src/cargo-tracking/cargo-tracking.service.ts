@@ -553,7 +553,9 @@ export class CargoTrackingService {
 
   /** Kargo teslim edildiyse siparişi DELIVERED yap + bildirim + timeline */
   async markDelivered(order: Record<string, any>) {
-    const customerName = (order.customer as Record<string, unknown>)?.name || 'Müşteri';
+    const customerName = String(order.customer_name || '').trim()
+      || String((order.customer as Record<string, unknown>)?.name || '').trim()
+      || 'Müşteri';
     const orderNumber = order.order_number || '';
 
     // 1. Sipariş durumunu güncelle — kapıda ödeme teslimatta tahsil edilir, diğerleri aynı kalır

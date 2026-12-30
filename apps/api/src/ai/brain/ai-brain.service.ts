@@ -4893,8 +4893,10 @@ export class AiBrainService {
     };
     const savedReply = 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.';
     const notSavedReply = 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.';
-    const congratulationReply = (name?: string) =>
-      `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.\n${savedReply}`;
+    const congratulationOnlyReply = (name?: string) =>
+      `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.`;
+    const congratulationWithDateRequestReply = (name?: string) =>
+      `${congratulationOnlyReply(name)}\nDo\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131rsan\u0131z size \u00f6zel indirimimizden yararlanabilirsiniz.`;
 
     const directBirthdayDate = findBirthday(lastMessage);
     if (sessionState.birthdayDeclined && !directBirthdayDate) return null;
@@ -4946,20 +4948,24 @@ export class AiBrainService {
     if (!askedBirthday) return null;
     const birthdayIntent = findBirthdayIntent(lastMessage);
     if (birthdayIntent) {
-      const explicitBirthday = /(do[g\u011f]um|birthday|ya[s\u015f])/i.test(folded);
-      const relativeOnly = /^(bugun|yarin|\d{1,2}\s*gun\s*sonra|haftaya|onumuzdeki\s+hafta|gelecek\s+hafta)[.!]?$/i.test(folded.trim());
-      if (birthdayIntent.relative && !explicitBirthday && !relativeOnly) return null;
+      if (birthdayIntent.relative) {
+        const name = birthdayPhone
+          ? await this.getCustomerName(input.tenantId, birthdayPhone)
+          : undefined;
+        const knownBirthday = birthdayPhone
+          ? await this.hasKnownBirthday(input.tenantId, birthdayPhone).catch(() => false)
+          : false;
+        return {
+          ...discountReply,
+          reply: knownBirthday
+            ? congratulationOnlyReply(name)
+            : congratulationWithDateRequestReply(name),
+        };
+      }
       const saved = await this.persistBirthday(input.tenantId, birthdayPhone, birthdayIntent.iso, sessionId);
-      const name = birthdayIntent.relative
-        ? await this.getCustomerName(input.tenantId, birthdayPhone)
-        : undefined;
       return {
         ...discountReply,
-        reply: saved
-          ? birthdayIntent.relative
-            ? congratulationReply(name)
-            : savedReply
-          : notSavedReply,
+        reply: saved ? savedReply : notSavedReply,
       };
     }
 

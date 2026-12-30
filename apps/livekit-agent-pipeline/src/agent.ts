@@ -1189,11 +1189,11 @@ export default defineAgent({
     }
     const ivrTimeout = Number(process.env.IVR_TIMEOUT_MS || 6000) || 6000;
     const menuText = ivrTexts?.menu ||
-      'Gastronomi şehri Afyonkarahisar\'dan sevgiler, saygılar. Kişisel Verileri Koruma Kanunu kapsamında, sizlere daha iyi hizmet verebilmek adına görüşmelerimiz kaydedilmektedir. Kanun kapsamında ki Aydınlatma metnini dinlemek için 1\'e, sipariş vermek için 2\'ye basınız.';
+      'Gastronomi şehri Afyonkarahisar\'dan sevgiler, saygılar. Kişisel Verileri Koruma Kanunu kapsamında, sizlere daha iyi hizmet verebilmek adına görüşmelerimiz kaydedilmektedir. Kanun kapsamında ki Aydınlatma metnini dinlemek için yıldıza, sipariş vermek için 1\'e basınız.';
     const kvkkText = ivrTexts?.kvkk ||
-      'Kişisel verilerinizin işlenmesine ilişkin aydınlatma metni için lütfen web sitemizi ziyaret edin. Sipariş vermek için 2\'ye basınız.';
+      'Kişisel verilerinizin işlenmesine ilişkin aydınlatma metni için lütfen web sitemizi ziyaret edin. Sipariş vermek için 1\'e basınız.';
     const noinputText = ivrTexts?.noinput ||
-      'Herhangi bir tuşlama yapmadınız. Aydınlatma metni için 1\'e, sipariş vermek için 2\'ye basınız.';
+      'Herhangi bir tuşlama yapmadınız. Aydınlatma metni için yıldıza, sipariş vermek için 1\'e basınız.';
 
     // DTMF: kayıt BAŞLAMADAN ÖNCE aktif → müşteri kayıt sırasında bassa da yakalanır.
     const dtmfBox: { v: string | null } = { v: null };
@@ -1234,14 +1234,14 @@ export default defineAgent({
     if (ivrEnabled) {
       await playMenu();
       let choice = await takeDtmf(ivrTimeout);
-      if (choice === '1') { await sayTts(kvkkText); await playMenu(); choice = await takeDtmf(ivrTimeout); }
-      if (choice === '2') {
+      if (choice === '*') { await sayTts(kvkkText); await playMenu(); choice = await takeDtmf(ivrTimeout); }
+      if (choice === '1') {
         proceed = true;
       } else {
         await sayTts(noinputText);
         choice = await takeDtmf(ivrTimeout);
-        if (choice === '1') { await sayTts(kvkkText); await playMenu(); choice = await takeDtmf(ivrTimeout); }
-        if (choice === '2') proceed = true;
+        if (choice === '*') { await sayTts(kvkkText); await playMenu(); choice = await takeDtmf(ivrTimeout); }
+        if (choice === '1') proceed = true;
       }
       if (!proceed) {
         console.log('[pipeline-agent] IVR: tuslama yok -> gorusme kapatiliyor');
@@ -1254,7 +1254,7 @@ export default defineAgent({
     try { ctx.room.off('dtmfReceived' as never, onDtmf as never); } catch { /* yoksay */ }
     ivrDone = true;
 
-    // "2" → sipariş karşılaması: SABİT metin (şablon), klon TTS, KESİLEMEZ (müşteri bekler).
+    // "1" → sipariş karşılaması: SABİT metin (şablon), klon TTS, KESİLEMEZ (müşteri bekler).
     const greetText = greetingText ||
       'Merhaba efendim ben yapay zeka asistanı Bilge size nasıl yardımcı olabilirim';
     await sayTts(greetText, true);

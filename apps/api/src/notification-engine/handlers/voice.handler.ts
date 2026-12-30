@@ -29,6 +29,7 @@ export class VoiceHandler implements NotificationHandler {
     if (!supported.includes(event.type)) return;
 
     const p = event.payload as Record<string, unknown>;
+    if (event.type === 'ORDER_UPDATED' && String(p.eventType || '') === 'CARGO_DELIVERED') return;
     await this.voice.enqueue(event.type, event.tenantId, p, event.entityId);
   }
 }

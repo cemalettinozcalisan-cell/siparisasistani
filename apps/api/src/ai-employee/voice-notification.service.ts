@@ -3,7 +3,7 @@ import { SupabaseService } from '../common/supabase.client';
 import { VoiceService } from '../voice/voice.service';
 import { AiEmployeeService, AiEmployeeConfig } from './ai-employee.service';
 import { AiPricingService } from './ai-pricing.service';
-import { humanizeOrderUpdateSummary } from '../common/order-update-labels';
+import { humanizeOrderFields, humanizeOrderUpdateSummary } from '../common/order-update-labels';
 
 const SALUTATION_MAP: Record<string, string> = {
   patron: 'Patron',
@@ -406,11 +406,20 @@ export class VoiceNotificationService {
         + `${payment ? ' ' + payment : ''}`;
     }
     if (eventType === 'ORDER_UPDATED') {
-      const change = humanizeOrderUpdateSummary(
+      const changedFields = Array.isArray(payload.changedFields)
+        ? payload.changedFields.map((field) => String(field || '')).filter(Boolean)
+        : [];
+      const changedLabels = changedFields.length ? humanizeOrderFields(changedFields) : [];
+      const fallbackChange = humanizeOrderUpdateSummary(
         String(payload.changeSummary || payload.description || 'Sipariş güncellendi').trim(),
-      );
+      ).replace(/^Panelden güncellendi:\s*/i, '');
+      const change = changedLabels.length ? changedLabels.join(', ') : fallbackChange;
+      const totalChanged = !changedFields.length
+        || changedFields.includes('items')
+        || changedFields.includes('payment_method')
+        || changedFields.includes('total');
       return `${sal}, ${num ? num + ' nolu ' : ''}siparişte değişiklik var: ${change}`
-        + `${price ? ' Yeni toplam ' + price + '.' : ''}`;
+        + `${totalChanged && price ? ' Yeni toplam ' + price + '.' : ''}`;
     }
     if (eventType === 'ORDER_PAYMENT_CONFIRMED') {
       return `${sal}, ${num ? num + ' numaralı ' : ''}${cust ? cust + ' adına verilen ' : ''}${price ? price + ' tutarındaki ' : ''}siparişin ödeme dekontu müşteri tarafından gönderildi, lütfen kontrol eder misiniz?`;

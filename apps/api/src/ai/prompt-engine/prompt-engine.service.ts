@@ -358,15 +358,15 @@ export class PromptEngineService {
       const g = (data || {}) as any;
       disclosure = String(g.kvkk_disclosure_text || '').trim();
     } catch { /* yoksay */ }
-    // Telefonda 1'e basınca aydınlatma metni dinlenir; ayrıca link cümlesi okunmaz.
+    // Telefonda yıldıza basınca aydınlatma metni dinlenir; ayrıca link cümlesi okunmaz.
     const menu =
       `Gastronomi şehri Afyonkarahisar'dan sevgiler, saygılar. ` +
       `Kişisel Verileri Koruma Kanunu kapsamında, sizlere daha iyi hizmet verebilmek adına görüşmelerimiz kaydedilmektedir. ` +
-      `Kanun kapsamında ki Aydınlatma metnini dinlemek için 1'e, sipariş vermek için 2'ye basınız.`;
+      `Kanun kapsamında ki Aydınlatma metnini dinlemek için yıldıza, sipariş vermek için 1'e basınız.`;
     const kvkk = disclosure ||
-      'Kişisel verilerinizin işlenmesine ilişkin aydınlatma metni için lütfen web sitemizi ziyaret edin. Sipariş vermek için 2\'ye basınız.';
+      'Kişisel verilerinizin işlenmesine ilişkin aydınlatma metni için lütfen web sitemizi ziyaret edin. Sipariş vermek için 1\'e basınız.';
     const noinput =
-      'Herhangi bir tuşlama yapmadınız. Aydınlatma metni için 1\'e, sipariş vermek için 2\'ye basınız.';
+      'Herhangi bir tuşlama yapmadınız. Aydınlatma metni için yıldıza, sipariş vermek için 1\'e basınız.';
     return { menu, kvkk, noinput };
   }
 

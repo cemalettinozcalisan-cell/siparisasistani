@@ -1,6 +1,6 @@
 /**
  * Açılış IVR seslerini (ham PCM, 24000 Hz) üretir — ElevenLabs (Alice, kurumsal kadın).
- * Üretir: assets/ivr-menu.pcm (S1), assets/kvkk-aydinlatma.pcm (S2), assets/ivr-noinput.pcm (S3)
+ * Üretir: assets/opening.pcm, assets/ivr-menu.pcm (S1), assets/kvkk-aydinlatma.pcm (S2), assets/ivr-noinput.pcm (S3)
  * Kullanım: node scripts/gen-ivr.mjs
  */
 import fs from 'node:fs';
@@ -20,12 +20,19 @@ const kvkkLink = process.env.IVR_KVKK_LINK || 'www.demo.com/kvkk';
 
 const items = [
   {
+    file: 'opening.pcm',
+    text:
+      'Gastronomi şehri Afyonkarahisar\'dan sevgiler, saygılar. Kişisel Verileri Koruma Kanunu kapsamında, sizlere daha iyi hizmet ' +
+      'verebilmek adına görüşmelerimiz kaydedilmektedir. Kanun kapsamında ki Aydınlatma metnini dinlemek için yıldıza, ' +
+      'sipariş vermek için 1\'e basınız.',
+  },
+  {
     file: 'ivr-menu.pcm',
     text:
       `${firma} sucuklarına hoş geldiniz. Sizlere daha iyi hizmet verebilmek adına, görüşmelerimiz 6698 sayılı ` +
       `Kişisel Verilerin Korunması Kanunu kapsamında kayıt altına alınmaktadır. Kişisel verilerinizin işlenmesine ` +
-      `ilişkin aydınlatma metnimize ${kvkkLink} adresinden ulaşabilir veya metni dinlemek için 2'yi tuşlayabilirsiniz. ` +
-      `Sipariş vermek için 1'i, aydınlatma metnini dinlemek için 2'yi tuşlayınız.`,
+      `ilişkin aydınlatma metnimize ${kvkkLink} adresinden ulaşabilir veya metni dinlemek için yıldıza basabilirsiniz. ` +
+      `Sipariş vermek için 1'e, aydınlatma metnini dinlemek için yıldıza basınız.`,
   },
   {
     file: 'kvkk-aydinlatma.pcm',
@@ -33,12 +40,12 @@ const items = [
       'Kişisel Verilerin Korunması Aydınlatma Metni. Veri sorumlusu olarak, kişisel verileriniz 6698 sayılı Kanun ' +
       'kapsamında, siparişinizin oluşturulması ve teslimatı amacıyla işlenmektedir. Verileriniz yasal yükümlülükler ' +
       'dışında üçüncü kişilerle paylaşılmaz. Kanun kapsamındaki haklarınız için bizimle iletişime geçebilirsiniz. ' +
-      'Sipariş vermek için 1\'i tuşlayınız.',
+      'Sipariş vermek için 1\'e basınız.',
   },
   {
     file: 'ivr-noinput.pcm',
     text:
-      'Herhangi bir tuşlama yapmadınız. Lütfen sipariş vermek için 1\'i, aydınlatma metnini dinlemek için 2\'yi tuşlayınız.',
+      'Herhangi bir tuşlama yapmadınız. Lütfen sipariş vermek için 1\'e, aydınlatma metnini dinlemek için yıldıza basınız.',
   },
 ];
 

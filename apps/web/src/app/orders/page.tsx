@@ -164,6 +164,16 @@ interface Order {
   payment_method?: string; payment_status?: string;
 }
 
+function calculateOrderTotals(items: OrderItem[], orderTotal: number) {
+  const subtotal = items.reduce(
+    (sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.unit_price) || 0),
+    0,
+  );
+  const total = Number(orderTotal) > 0 ? Number(orderTotal) : subtotal;
+  const shipping = Math.max(0, total - subtotal);
+  return { subtotal, shipping, total };
+}
+
 function fmtDateTime(date: string): string {
   try {
     return new Date(date).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -644,18 +654,20 @@ function OrdersPageContent() {
                           </div>
                         ))}
                         {(() => {
-                          const totalKg = items.reduce((s, it) => s + (String(it.unit || '').toLowerCase().includes('kg') ? Number(it.quantity) || 0 : 0), 0);
-                          const free = cargoCfg.freeEnabled && cargoCfg.freeWeight > 0 && totalKg >= cargoCfg.freeWeight;
-                          const fee = cargoCfg.price > 0 ? (free ? 0 : cargoCfg.price) : 0;
+                          const totals = calculateOrderTotals(items, Number(selected.total_price));
                           return (
                             <>
                               <div className="flex justify-between text-xs">
+                                <span className="text-gray-700 dark:text-slate-300">Ara Toplam</span>
+                                <span className="text-gray-500">{totals.subtotal.toLocaleString('tr-TR')} TL</span>
+                              </div>
+                              <div className="flex justify-between text-xs">
                                 <span className="text-gray-700 dark:text-slate-300">Kargo</span>
-                                <span className={free ? 'text-emerald-600 font-semibold' : 'text-gray-500'}>{fee > 0 ? `${fee.toLocaleString('tr-TR')} TL` : 'Ücretsiz (0 TL)'}</span>
+                                <span className={totals.shipping <= 0 ? 'text-emerald-600 font-semibold' : 'text-gray-500'}>{totals.shipping > 0 ? `${totals.shipping.toLocaleString('tr-TR')} TL` : 'Ücretsiz (0 TL)'}</span>
                               </div>
                               <div className="border-t pt-1 flex justify-between font-bold text-xs">
                                 <span>Toplam</span>
-                                <span className="text-gray-900 dark:text-white">{(Number(selected.total_price) > 0 ? Number(selected.total_price) : items.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unit_price) || 0), 0) + fee).toLocaleString('tr-TR')} TL</span>
+                                <span className="text-gray-900 dark:text-white">{totals.total.toLocaleString('tr-TR')} TL</span>
                               </div>
                             </>
                           );
