@@ -61,6 +61,11 @@ function formatLocationPair(district: unknown, city: unknown): string {
   return [formatLocationName(district), formatLocationName(city)].filter(Boolean).join(' / ');
 }
 
+function cleanDisplayText(value: unknown): string {
+  const text = String(value ?? '').trim();
+  return ['null', 'undefined', 'none', 'nil', '-'].includes(text.toLocaleLowerCase('tr-TR')) ? '' : text;
+}
+
 const CARGO_STATUS_BADGE: Record<string, { label: string; gradient: string }> = {
   pending: { label: 'Kargoya Verildi', gradient: 'from-amber-500 to-amber-600' },
   in_transit: { label: 'Kargoda', gradient: 'from-cyan-500 to-cyan-600' },
@@ -614,9 +619,9 @@ function OrdersPageContent() {
                 {formatLocationPair(selected.customer_district, selected.customer_city) && <div className="text-gray-500"><MapPin size={14} className="inline mr-1 text-blue-400" />{formatLocationPair(selected.customer_district, selected.customer_city)}</div>}
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-900 rounded-lg p-3">
-                    {selected.customer_company && <div><span className="text-gray-400">Firma:</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_company}</span></div>}
-                    {selected.customer_identity && <div><span className="text-gray-400">{selected.customer_company ? 'VKN:' : 'TCKN:'}</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_identity}</span></div>}
-                    {(selected.customer_tax_office || selected.tax_office) && <div><span className="text-gray-400">Vergi D.:</span> <span className="text-gray-700 dark:text-slate-300">{selected.customer_tax_office || selected.tax_office}</span></div>}
+                    {cleanDisplayText(selected.customer_company) && <div><span className="text-gray-400">Firma:</span> <span className="text-gray-700 dark:text-slate-300">{cleanDisplayText(selected.customer_company)}</span></div>}
+                    {cleanDisplayText(selected.customer_identity) && <div><span className="text-gray-400">{cleanDisplayText(selected.customer_company) ? 'VKN:' : 'TCKN:'}</span> <span className="text-gray-700 dark:text-slate-300">{cleanDisplayText(selected.customer_identity)}</span></div>}
+                    {cleanDisplayText(selected.customer_tax_office || selected.tax_office) && <div><span className="text-gray-400">Vergi D.:</span> <span className="text-gray-700 dark:text-slate-300">{cleanDisplayText(selected.customer_tax_office || selected.tax_office)}</span></div>}
                   </div>
                   {(selected.customer_note || selected.notes) && (
                     <div className="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300"><Pencil size={12} className="inline mr-1" />{selected.customer_note || selected.notes}</div>

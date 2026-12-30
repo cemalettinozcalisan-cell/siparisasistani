@@ -16,6 +16,7 @@ import { generateSessionLabel } from '../common/chat-session';
 import { resolveTrCity, resolveTrDistrict } from '../geo/tr-geo';
 import { normalizeTrPhone } from '../common/phone';
 import { formatAddressWithLocation, missingAddressParts as findMissingAddressParts } from '../common/address';
+import { cleanOptionalText } from '../common/optional-text';
 import { AiOrderInput, PaymentMethod } from '@siparis/types';
 
 /**
@@ -374,9 +375,9 @@ export class OrderAiToolsService {
           };
         }
         case 'set_invoice': {
-          const company_name = String(args.company_name || args.company || args.firma || '').trim();
-          const tax_number = String(args.tax_number || args.vkn || args.tckn || args.tax || '').replace(/[^\d]/g, '');
-          const tax_office = String(args.tax_office || args.vergi_dairesi || args.taxOffice || '').trim();
+          const company_name = cleanOptionalText(args.company_name || args.company || args.firma || '');
+          const tax_number = cleanOptionalText(args.tax_number || args.vkn || args.tckn || args.tax || '').replace(/[^\d]/g, '');
+          const tax_office = cleanOptionalText(args.tax_office || args.vergi_dairesi || args.taxOffice || '');
           d.invoice = d.invoice || {};
           if (company_name) d.invoice.company_name = company_name;
           if (tax_number) d.invoice.tax_number = tax_number;

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AiOrderInput } from '@siparis/types';
 import { normalizePayment } from '../../order-normalize';
+import { cleanOptionalText } from '../../../common/optional-text';
 
 export interface ParsedResponse {
   reply?: string;
@@ -148,9 +149,9 @@ export class AiParserService {
 
   toOrderInput(parsed: ParsedResponse, channel: 'phone' | 'whatsapp' | 'sms' | 'instagram'): AiOrderInput {
     const c = parsed.customer;
-    const companyName = String(c?.company_name ?? c?.companyName ?? '').trim();
-    const identityNumber = String(c?.identity_number ?? c?.identityNumber ?? '').replace(/[^\d]/g, '');
-    const taxOffice = String(c?.tax_office ?? c?.taxOffice ?? '').trim();
+    const companyName = cleanOptionalText(c?.company_name ?? c?.companyName ?? '');
+    const identityNumber = cleanOptionalText(c?.identity_number ?? c?.identityNumber ?? '').replace(/[^\d]/g, '');
+    const taxOffice = cleanOptionalText(c?.tax_office ?? c?.taxOffice ?? '');
     return {
       customer: {
         name: c?.name || '',

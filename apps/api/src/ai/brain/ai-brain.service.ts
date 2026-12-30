@@ -28,6 +28,7 @@ import { resolveTextPayment, textPaymentPrompt, TextPaymentSettings } from './wh
 import { generateSessionLabel, isResetCommand, isTestResetNoMemory } from '../../common/chat-session';
 import { foldTr, isDekontSent } from '../../common/text-normalize';
 import { normalizeWebsiteUrl } from '../../common/website';
+import { cleanOptionalText } from '../../common/optional-text';
 import { customerSalutation, inferCustomerGender } from '../../common/customer-salutation';
 import { addressMissingPrompt, addressUnknownNote, expandAddressAbbreviations, formatAddressWithLocation, isBusinessAddressText, missingAddressParts, softMissingAddressParts, unknownAddressPartsFromContext, type AddressMissingPart } from '../../common/address';
 
@@ -811,13 +812,15 @@ export class AiBrainService {
     );
     const city = String((parsed.customer as { city?: string } | undefined)?.city || rawCustomer.city || sessionState.city || '').trim();
     const district = String((parsed.customer as { district?: string } | undefined)?.district || rawCustomer.district || sessionState.district || '').trim();
-    const companyName = String(rawCustomer.company_name || rawCustomer.companyName || sessionState.companyName || '').trim();
-    const identityNumber = String(
+    const companyName = cleanOptionalText(rawCustomer.company_name)
+      || cleanOptionalText(rawCustomer.companyName)
+      || cleanOptionalText(sessionState.companyName);
+    const identityNumber = cleanOptionalText(
       rawCustomer.identity_number || rawCustomer.identityNumber || sessionState.identityNumber || '',
     ).replace(/[^\d]/g, '');
-    const taxOffice = String(
-      rawCustomer.tax_office || rawCustomer.taxOffice || sessionState.taxOffice || '',
-    ).trim();
+    const taxOffice = cleanOptionalText(rawCustomer.tax_office)
+      || cleanOptionalText(rawCustomer.taxOffice)
+      || cleanOptionalText(sessionState.taxOffice);
     const sessionProducts = (sessionState.products || []).filter(
       (p) => p && typeof p === 'object' && Boolean((p as { product_name?: unknown }).product_name),
     );

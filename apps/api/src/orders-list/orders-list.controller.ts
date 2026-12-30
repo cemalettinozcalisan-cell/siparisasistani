@@ -5,6 +5,7 @@ import { TenantGuard } from '../auth/tenant.guard';
 import { Roles } from '../auth/roles.decorator';
 import { EventBusService, SystemEvents } from '../event-bus/event-bus.service';
 import { normalizeTrPhone } from '../common/phone';
+import { cleanOptionalText } from '../common/optional-text';
 import { humanizeOrderFields } from '../common/order-update-labels';
 import { OrderEngineService } from '../order-engine/order-engine.service';
 import type { AiOrderInput, OrderChannel, PaymentMethod } from '@siparis/types';
@@ -97,10 +98,10 @@ export class OrdersListController {
         customer_district: (o as any).customer_district || '',
         customer_address: (o as any).customer_address || (o.customer as Record<string, unknown>)?.address || (o as any).customer_address || '',
         customer_birthday: (o.customer as Record<string, unknown>)?.birth_date || '',
-        customer_identity: (o.customer as Record<string, unknown>)?.identity_number || '',
-        customer_company: (o.customer as Record<string, unknown>)?.company_name || '',
-        customer_tax_office: taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || '')) || '',
-        tax_office: taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || '')) || '',
+        customer_identity: cleanOptionalText((o.customer as Record<string, unknown>)?.identity_number),
+        customer_company: cleanOptionalText((o.customer as Record<string, unknown>)?.company_name),
+        customer_tax_office: cleanOptionalText(taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || ''))),
+        tax_office: cleanOptionalText(taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || ''))),
       }));
 
       if (source && source !== 'all') return results.filter((o) => o.source === source);

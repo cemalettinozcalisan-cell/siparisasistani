@@ -92,7 +92,7 @@ export class CargoTrackingService {
       const { data, error } = await this.supabase.db
         .from('orders')
         .select('*, customer:customer_id(name, phone)')
-        .in('status', ['SHIPPED', 'shipped'])
+        .in('status', ['shipped'])
         .gte('created_at', cutoff)
         .limit(50);
 

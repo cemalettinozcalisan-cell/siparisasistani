@@ -7,6 +7,7 @@ import { OutboundService } from '../messages/outbound.service';
 import { ProductLookupService } from '../common/product-lookup.service';
 import { normalizeTrPhone, phoneVariants } from '../common/phone';
 import { formatAddressWithLocation, formatTrLocationName } from '../common/address';
+import { cleanOptionalText } from '../common/optional-text';
 import { OrderPricingService } from './order-pricing.service';
 
 const PREPAID_METHODS = ['iban', 'paytr', 'iyzico', 'website'];
@@ -31,6 +32,11 @@ export class OrderEngineService {
   private normalizeLocation(input: AiOrderInput): void {
     if (input.customer?.city) input.customer.city = formatTrLocationName(input.customer.city);
     if (input.customer?.district) input.customer.district = formatTrLocationName(input.customer.district);
+    if (input.customer) {
+      input.customer.company_name = cleanOptionalText(input.customer.company_name) || undefined;
+      input.customer.tax_office = cleanOptionalText(input.customer.tax_office) || undefined;
+      input.customer.identity_number = cleanOptionalText(input.customer.identity_number).replace(/[^\d]/g, '') || undefined;
+    }
   }
 
   async process(input: AiOrderInput, tenantId: string): Promise<OrderResult> {
@@ -70,9 +76,12 @@ export class OrderEngineService {
       // Fatura bilgisi verilmişse mevcut müşteriyi güncelle (P63)
       const patch: Record<string, unknown> = {};
       if (input.customer.name) patch.name = input.customer.name;
-      if (input.customer.company_name) patch.company_name = input.customer.company_name;
-      if (input.customer.identity_number) patch.identity_number = input.customer.identity_number;
-      if (input.customer.tax_office) patch.tax_office = input.customer.tax_office;
+      const companyName = cleanOptionalText(input.customer.company_name);
+      const identityNumber = cleanOptionalText(input.customer.identity_number);
+      const taxOffice = cleanOptionalText(input.customer.tax_office);
+      if (companyName) patch.company_name = companyName;
+      if (identityNumber) patch.identity_number = identityNumber;
+      if (taxOffice) patch.tax_office = taxOffice;
       if (Object.keys(patch).length) {
         await this.supabase.db.from('customers').update(patch).eq('id', existing.id);
       }
@@ -86,10 +95,11 @@ export class OrderEngineService {
 
       address: formatAddressWithLocation(input.customer.address, input.customer.district, input.customer.city) || null,
       city: input.customer.city || null,
-      company_name: input.customer.company_name || null,
-      identity_number: input.customer.identity_number || null,
+      company_name: cleanOptionalText(input.customer.company_name) || null,
+      identity_number: cleanOptionalText(input.customer.identity_number) || null,
     };
-    if (input.customer.tax_office) customerInsert.tax_office = input.customer.tax_office;
+    const customerTaxOffice = cleanOptionalText(input.customer.tax_office);
+    if (customerTaxOffice) customerInsert.tax_office = customerTaxOffice;
     const { data: created, error } = await this.supabase.db
       .from('customers')
       .insert(customerInsert)
