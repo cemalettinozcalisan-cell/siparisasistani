@@ -2,6 +2,8 @@ import { Controller, Post, Get, Patch, Body, Param, Logger } from '@nestjs/commo
 import { ComplaintProcessorService, AiComplaintInput } from './complaint-processor.service';
 import { SupabaseService } from '../common/supabase.client';
 import { TimelineService } from '../timeline/timeline.service';
+import { OutboundService } from '../messages/outbound.service';
+import { cleanOptionalText } from '../common/optional-text';
 
 @Controller('complaints')
 export class ComplaintProcessorController {
@@ -11,6 +13,7 @@ export class ComplaintProcessorController {
     private readonly processor: ComplaintProcessorService,
     private readonly supabase: SupabaseService,
     private readonly timeline: TimelineService,
+    private readonly outbound: OutboundService,
   ) {}
 
   @Post('create-from-ai')
@@ -116,12 +119,13 @@ export class ComplaintProcessorController {
 
   /**
    * "Çözüldü Olarak İşaretle" — esnaf notu müşteriye otomatik gönderilir.
-   * WhatsApp'tan geldiyse WhatsApp'a, değilse SMS'e (outbound kuyruğu).
+   * Not önce WhatsApp ile denenir; başarısızsa SMS fallback yapılır.
    */
   @Patch(':id/resolve')
   async resolve(@Param('id') id: string, @Body() body: { tenantId: string; note?: string }) {
     const { tenantId, note } = body;
     if (!tenantId || !id) return { success: false, message: 'tenantId ve id zorunlu.' };
+    const trimmedNote = String(note || '').trim();
 
     try {
       const { data: complaint } = await this.supabase.db
@@ -139,49 +143,141 @@ export class ComplaintProcessorController {
         .eq('id', id)
         .eq('tenant_id', tenantId);
 
+      const resolvedName = await this.resolveCustomerName(tenantId, complaint as Record<string, unknown>);
+      const displayName = resolvedName || complaint.customer_name || 'Bilinmiyor';
+
       // Timeline: çözüldü
       await this.timeline.logEvent({
         tenantId,
         entityType: 'complaint',
         entityId: id,
         eventType: 'COMPLAINT_RESOLVED',
-        description: `Talep çözüldü${note ? ` — Not: ${note}` : ''} (${complaint.customer_name || 'Bilinmiyor'})`,
-        metadata: { ticket_number: complaint.ticket_number, note: note || null },
+        description: `Talep çözüldü${trimmedNote ? ` — Not: ${trimmedNote}` : ''} (${displayName})`,
+        metadata: { ticket_number: complaint.ticket_number, note: trimmedNote || null },
         channel: 'SYSTEM',
         actorType: 'STAFF',
       });
 
-      // Müşteriye mesaj gönder (not varsa)
-      if (note && complaint.customer_phone) {
-        const ch = String(complaint.channel || 'phone').toLowerCase();
-        const message = `Merhaba ${complaint.customer_name || ''}, talebiniz çözümlenmiştir. ${note}`.trim();
-        if (ch === 'whatsapp') {
-          await this.supabase.db.from('whatsapp_messages').insert({
-            tenant_id: tenantId,
-            conversation_id: null,
-            direction: 'outgoing',
-            message,
-            body: message,
-            status: 'queued',
-          });
+      let messageSent = false;
+      let deliveryChannel: 'whatsapp' | 'sms' | null = null;
+      let messageError: string | null = null;
+      let messageSkipped = false;
+
+      const phone = String(complaint.customer_phone || '').trim();
+      if (trimmedNote && phone) {
+        const greeting = resolvedName ? `Merhaba ${resolvedName},` : 'Merhaba,';
+        const message = `${greeting} talebiniz çözümlenmiştir. ${trimmedNote}`.trim();
+        const trySend = async (channel: 'whatsapp' | 'sms'): Promise<{ success: boolean; error?: string }> => {
+          try {
+            const result = await this.outbound.send({
+              tenantId,
+              channel,
+              to: phone,
+              body: message,
+              orderId: complaint.order_id || undefined,
+            });
+            return { success: result.success, error: result.error };
+          } catch (err) {
+            return { success: false, error: (err as Error).message };
+          }
+        };
+
+        this.logger.log(`Complaint resolve note sending to ${phone} (ticket ${complaint.ticket_number || id})`);
+        const whatsapp = await trySend('whatsapp');
+        if (whatsapp.success) {
+          messageSent = true;
+          deliveryChannel = 'whatsapp';
         } else {
-          await this.supabase.db.from('outbound_logs').insert({
-            tenant_id: tenantId,
-            channel: 'sms',
-            direction: 'outgoing',
-            recipient: complaint.customer_phone,
-            body: message,
-            status: 'queued',
-            reference_type: 'complaint',
-          });
+          this.logger.warn(`Complaint resolve WhatsApp failed for ${phone}: ${whatsapp.error || 'unknown'}; SMS fallback`);
+          const sms = await trySend('sms');
+          if (sms.success) {
+            messageSent = true;
+            deliveryChannel = 'sms';
+          } else {
+            messageError = `WhatsApp: ${whatsapp.error || 'bilinmiyor'} | SMS: ${sms.error || 'bilinmiyor'}`;
+            this.logger.error(`Complaint resolve message failed for ${phone}: ${messageError}`);
+          }
         }
-        this.logger.log(`Resolve note queued to ${ch} for ${complaint.customer_phone}`);
+      } else if (trimmedNote) {
+        messageError = 'Müşteri telefonu yok';
+      } else {
+        messageSkipped = true;
       }
 
-      return { success: true };
+      return {
+        success: true,
+        messageSent,
+        deliveryChannel,
+        messageSkipped,
+        messageError,
+      };
     } catch (err) {
       this.logger.error(`Complaint resolve failed: ${(err as Error).message}`);
       return { success: false, message: `Çözülürken hata: ${(err as Error).message}` };
     }
+  }
+
+  private async resolveCustomerName(tenantId: string, complaint: Record<string, unknown>): Promise<string> {
+    const direct = cleanOptionalText(complaint.customer_name);
+    if (direct) return direct;
+
+    const phone = String(complaint.customer_phone || '').replace(/\D/g, '');
+    if (phone) {
+      const variants = new Set<string>([phone]);
+      if (phone.startsWith('90') && phone.length === 12) {
+        variants.add(`0${phone.slice(2)}`);
+        variants.add(phone.slice(2));
+      } else if (phone.startsWith('0') && phone.length === 11) {
+        variants.add(`90${phone.slice(1)}`);
+        variants.add(phone.slice(1));
+      } else if (phone.length === 10) {
+        variants.add(`90${phone}`);
+        variants.add(`0${phone}`);
+      }
+      try {
+        const { data } = await this.supabase.db
+          .from('customers')
+          .select('name')
+          .eq('tenant_id', tenantId)
+          .in('phone', [...variants])
+          .limit(1)
+          .maybeSingle();
+        const name = cleanOptionalText((data as { name?: unknown } | null)?.name);
+        if (name) return name;
+      } catch { /* session fallback */ }
+    }
+
+    const orderId = String(complaint.order_id || '');
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+      try {
+        const { data } = await this.supabase.db
+          .from('orders')
+          .select('customer_name')
+          .eq('id', orderId)
+          .maybeSingle();
+        const name = cleanOptionalText((data as { customer_name?: unknown } | null)?.customer_name);
+        if (name) return name;
+      } catch { /* session fallback */ }
+    }
+
+    const sessionId = String(complaint.session_id || '');
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) {
+      try {
+        const { data } = await this.supabase.db
+          .from('conversation_sessions')
+          .select('session_data')
+          .eq('id', sessionId)
+          .maybeSingle();
+        const raw = (data as { session_data?: unknown } | null)?.session_data;
+        let sessionData: Record<string, unknown> = {};
+        try {
+          sessionData = typeof raw === 'string' ? JSON.parse(raw) : ((raw as Record<string, unknown>) || {});
+        } catch { sessionData = {}; }
+        const name = cleanOptionalText(sessionData.customerName);
+        if (name) return name;
+      } catch { /* no name */ }
+    }
+
+    return '';
   }
 }

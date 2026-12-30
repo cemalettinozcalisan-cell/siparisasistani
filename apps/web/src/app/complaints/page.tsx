@@ -177,11 +177,26 @@ function ComplaintsContent() {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('auth_token') || ''}` },
         body: JSON.stringify({ tenantId: tid, note: resolveNote }),
       });
-      const data = await res.json();
+      const data = await res.json() as {
+        success?: boolean;
+        message?: string;
+        messageSent?: boolean;
+        deliveryChannel?: 'whatsapp' | 'sms' | null;
+        messageSkipped?: boolean;
+        messageError?: string | null;
+      };
       if (data.success) {
         setComplaints(prev => prev.map(c => c.id === resolveTarget.id ? { ...c, status: 'resolved' } : c));
-        setResolveMsg('Talep çözüldü. Not müşteriye gönderildi.');
-        setTimeout(() => { setResolveTarget(null); setExpanded(null); }, 1200);
+        if (data.messageSkipped) {
+          setResolveMsg('Talep çözüldü.');
+          setTimeout(() => { setResolveTarget(null); setExpanded(null); }, 1200);
+        } else if (data.messageSent) {
+          const channel = data.deliveryChannel === 'sms' ? 'SMS' : 'WhatsApp';
+          setResolveMsg(`Talep çözüldü. Not müşteriye ${channel}'ten gönderildi.`);
+          setTimeout(() => { setResolveTarget(null); setExpanded(null); }, 1400);
+        } else {
+          setResolveMsg(`Müşteri mesajı gönderilemedi: ${data.messageError || 'bilinmeyen hata'}`);
+        }
       } else {
         setResolveMsg(data.message || 'Çözülürken hata oluştu.');
       }
@@ -421,7 +436,6 @@ function ComplaintsContent() {
       {resolveTarget && (() => {
         const rch = resolveTarget.channel || 'phone';
         const RIcon = CHANNEL_ICONS[rch] || Settings;
-        const isWA = rch === 'whatsapp';
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={() => setResolveTarget(null)}>
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
@@ -460,8 +474,8 @@ function ComplaintsContent() {
               <textarea value={resolveNote} onChange={(e) => setResolveNote(e.target.value)} rows={3} placeholder="Örn: Talebinizle ilgilenildi, eksik ürününüz yarın kargoya verilecektir."
                 className="w-full px-3 py-2.5 border border-slate-200 dark:border-slate-700 rounded-lg text-sm bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400/40 transition-all resize-none" />
               <p className="text-[10px] text-slate-400 mt-1.5 flex items-center gap-1.5">
-                <MessageSquare size={11} className={`${isWA ? 'text-emerald-500' : 'text-orange-500'}`} />
-                {isWA ? 'WhatsApp kanalından geldi — not WhatsApp üzerinden gönderilecek.' : 'SMS kanalından geldi — not SMS üzerinden gönderilecek.'}
+                <MessageSquare size={11} className="text-emerald-500" />
+                Not önce WhatsApp ile, başarısızsa SMS ile gönderilecek.
               </p>
             </div>
 
