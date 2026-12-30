@@ -10,6 +10,15 @@ const nextConfig = {
       },
     ];
   },
+  async redirects() {
+    return [
+      {
+        source: '/prompts',
+        destination: '/dashboard',
+        permanent: false,
+      },
+    ];
+  },
 };
 
 module.exports = nextConfig;

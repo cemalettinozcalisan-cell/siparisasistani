@@ -79,7 +79,7 @@ export class SpeechStyleComponent {
       '  Tutar: "üç bin yedi yüz elli lira" · Tarih: "yirmi dört Mayıs bin dokuz yüz seksen dokuz"',
       '',
       '• Doğum günü sorma (sipariş sonrası, BİR kez — başına "[Ad] Bey/Hanım, bu arada" ekle):',
-      '  "[Ad] Bey/Hanım, bu arada, doğum gününüzde sizi mutlu edecek küçük bir sürprizimiz var! Doğum tarihinizi bizimle paylaşırsanız size özel indirimlerimizden faydalanabilirsiniz."',
+      '  "[Ad] Bey/Hanım, bu arada, doğum gününüzü de öğrenebilir miyiz? O özel günde size sürpriz bir indirim tanımlamak isteriz."',
       '  (IBAN deme) havale/EFT: "Havale bilgilerinizi WhatsApp üzerinden gönderiyorum."',
       '',
       '• Sipariş takip / gelmedi / iptal:',

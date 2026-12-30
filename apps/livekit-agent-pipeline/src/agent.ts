@@ -513,6 +513,15 @@ function buildOrderTools(tenantId: string, sessionId: string, onToolCall?: (acti
       execute: async (args) => call('set_birthday', args as Record<string, unknown>),
     }),
     llm.tool({
+      name: 'decline_birthday',
+      description: 'Müşteri doğum gününü paylaşmak istemediğini söylediğinde çağır. Parametre almaz.',
+      execute: async () => {
+        const result = { ok: true, result: { declined: true } };
+        onToolCall?.('decline_birthday', result);
+        return JSON.stringify(result);
+      },
+    }),
+    llm.tool({
       name: 'confirm_order',
       description:
         'Müşteri siparişi AÇIKÇA onaylayınca siparişi oluşturur. Ad+soyad, tam adres ve ödeme bilinmeden ÇAĞIRMA. Parametre almaz.',
@@ -962,6 +971,11 @@ export default defineAgent({
           if (r.result?.orderNumber) callMetrics.orderNumber = r.result.orderNumber;
         }
         if (action === 'set_birthday') { birthdayPending = false; }
+        if (action === 'decline_birthday' && r.ok) {
+          birthdayPending = false;
+          birthdayNudged = true;
+          lastToolAt = 0;
+        }
       }),
     });
 
@@ -1090,7 +1104,7 @@ export default defineAgent({
       session.generateReply({
         instructions:
         'Müşteri siparişi onayladı ve kısa süre sessiz kaldı. Doğum gününü AYRI bir turda, kısa ve sıcak sor; cümlenin BAŞINA "[Ad] Bey/Hanım, bu arada efendim" ekle: ' +
-        '"[Ad] Bey/Hanım, bu arada efendim, doğum gününüzde sizi mutlu edecek küçük bir sürprizimiz var; doğum tarihinizi paylaşırsanız size özel indirimlerimizden faydalanabilirsiniz."',
+        '"[Ad] Bey/Hanım, bu arada efendim, doğum gününüzü de öğrenebilir miyiz? O özel günde size sürpriz bir indirim tanımlamak isteriz."',
       });
     };
 

@@ -9,6 +9,7 @@ import { normalizeTrPhone, phoneVariants } from '../common/phone';
 import { formatAddressWithLocation, formatTrLocationName } from '../common/address';
 import { cleanOptionalText } from '../common/optional-text';
 import { OrderPricingService } from './order-pricing.service';
+import { getCargoTrackingUrl } from '../cargo-tracking/cargo-tracking.service';
 
 const PREPAID_METHODS = ['iban', 'paytr', 'iyzico', 'website'];
 
@@ -964,10 +965,21 @@ export class OrderEngineService {
       .eq('id', orderData.customer_id)
       .single();
 
-    const customerName = (customer as any)?.name || orderData.customer_name || 'Değerli Müşterimiz';
+    const customerName = String(orderData.customer_name || (customer as any)?.name || '').trim() || 'Değerli Müşterimiz';
     const customerPhone = String((customer as any)?.phone || orderData.customer_phone || '').trim();
     const orderChannel = String(orderData.channel || orderData.source || '').toLowerCase();
-    const message = `Merhaba ${customerName}, #${orderData.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${cargoCompany}\nTakip No: ${trackingNumber}\n\nSiparişAsistanı`;
+    let tenantName = '';
+    try {
+      const { data: tenant } = await this.supabase.db
+        .from('tenants')
+        .select('company_name')
+        .eq('id', tenantId)
+        .maybeSingle();
+      tenantName = String((tenant as Record<string, unknown> | null)?.company_name || '').trim();
+    } catch { /* fallback */ }
+    const signature = tenantName || 'SiparişAsistanı';
+    const trackingUrl = getCargoTrackingUrl(cargoCompany, trackingNumber);
+    const message = `Merhaba Sayın ${customerName}, #${orderData.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${cargoCompany}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\nŞimdiden afiyet olsun efendim.\n\n${signature}`;
 
     let igSent = false;
     if (orderChannel === 'instagram') {

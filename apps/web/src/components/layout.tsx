@@ -10,7 +10,7 @@ import { CommandPalette } from '@/components/command-palette';
 import { TenantSwitcher } from '@/components/tenant-switcher';
 import { PrinterSoundToggle, usePrinterSound } from '@/components/printer-sound';
 import { RealtimeEventsProvider } from '@/components/realtime-events';
-import { Search, Moon, Sun, ChevronRight, LogOut, LayoutDashboard, BellRing, ShoppingBag, AlertTriangle, Users, Package, Tags, Settings, Shield, BarChart3, Mic, Activity, TestTube, FileText, Menu, X, Webhook, Key, Bot, CreditCard, ChevronDown, ChevronUp, Clock, Phone, LifeBuoy } from 'lucide-react';
+import { Search, Moon, Sun, ChevronRight, LogOut, LayoutDashboard, BellRing, ShoppingBag, AlertTriangle, Users, Package, Tags, Settings, Shield, BarChart3, Mic, Activity, TestTube, Menu, X, Webhook, Key, Bot, CreditCard, ChevronDown, ChevronUp, Clock, Phone, LifeBuoy } from 'lucide-react';
 
 // Sync fetch interceptor — must run before any component renders
 if (typeof window !== 'undefined') {
@@ -96,7 +96,6 @@ const navItems = [
   { href: '/settings/audit-logs', label: 'Sistem Logları', icon: BarChart3, roles: ['owner', 'manager'], group: 'settings' },
   { href: '/ai-test', label: 'AI Sohbet', icon: Bot, roles: ['owner'], group: 'settings' },
   { href: '/settings/order-ai', label: 'Sipariş AI', icon: Bot, roles: ['owner', 'manager'], group: 'settings' },
-  { href: '/prompts', label: 'Promptlar', icon: FileText, roles: ['owner'], group: 'settings' },
   // Geliştirici
   { href: '/admin', label: 'Geliştirici', icon: Shield, roles: ['owner'], group: 'admin' },
 ];

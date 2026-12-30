@@ -896,6 +896,12 @@ function OrdersPageContent() {
                       Kargo entegrasyonu tanımlı değil. Önce Entegrasyonlar → Kargo Entegrasyonları bölümünden bir firma seçip varsayılan yapın.
                     </p>
                   )}
+                  {/iban|havale|eft/i.test(String(shipDialog.order.payment_method || shipDialog.order.payment || '')) &&
+                    ['awaiting_dekont', 'waiting'].includes(String(shipDialog.order.payment_status || '').toLowerCase()) && (
+                      <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                        Bu sipariş için henüz ödeme dekontu gönderilmedi; müşteriden dekont bekleniyor... Yine de bu işlemi yapmak istiyor musunuz?
+                      </p>
+                    )}
                   <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">Bu siparişi kargolamak istiyor musunuz?</p>
                   <div className="flex gap-2">
                     <button

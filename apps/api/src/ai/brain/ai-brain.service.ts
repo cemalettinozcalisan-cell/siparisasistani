@@ -2646,7 +2646,7 @@ export class AiBrainService {
     lines.push(`Toplam: ${total.toLocaleString('tr-TR')} TL`);
     if (params.forceBirthday || (await this.shouldAskBirthday(params.tenantId, params.phone))) {
       const hitap = `${customerSalutation(params.customerName)} `;
-      lines.push('', `${hitap}doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.`);
+      lines.push('', `${hitap}doğum gününüzü de öğrenebilir miyiz? O özel günde size sürpriz bir indirim tanımlamak isteriz.`);
     }
     return lines.join('\n');
   }
@@ -4213,7 +4213,7 @@ export class AiBrainService {
       : true;
     const parts = [orderNumber ? `Dekontunuz alındı, teşekkür ederiz. Sipariş numaranız: #${orderNumber}.` : 'Dekontunuz alındı, teşekkür ederiz.'];
     if (askBirthday) {
-      parts.push('Efendim doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.');
+      parts.push('Efendim doğum gününüzü de öğrenebilir miyiz? O özel günde size sürpriz bir indirim tanımlamak isteriz.');
     }
     return {
       reply: parts.join(' '),
@@ -4556,7 +4556,7 @@ export class AiBrainService {
         const saved = await this.persistBirthday(input.tenantId, birthdayPhone, iso, sessionId);
         parts.push(
           saved
-            ? 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.'
+            ? 'Payla\u015ft\u0131\u011f\u0131n\u0131z i\u00e7in te\u015fekk\u00fcrler, do\u011fum tarihinizi kaydettim.'
             : 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.',
         );
       }
@@ -4895,6 +4895,11 @@ export class AiBrainService {
     const birthdayCue = /(dogum|surpriz|indirim|hediye|birthday)/i.test(folded);
     if (!matchesOrderNumber && !birthdayCue) return null;
 
+    if (sessionState.birthdayDeclined) {
+      await clearPending();
+      return null;
+    }
+
     const phone = String(sessionState.phone || input.phone || '').trim();
     if (phone && await this.hasKnownBirthday(input.tenantId, phone).catch(() => false)) {
       await clearPending();
@@ -4903,7 +4908,7 @@ export class AiBrainService {
 
     await clearPending();
     return {
-      reply: 'Doğum gününüzde size özel bir indirimimiz var. Doğum tarihinizi gün, ay ve yıl olarak paylaşır mısınız?',
+      reply: 'Efendim doğum gününüzü de öğrenebilir miyiz? O özel günde size sürpriz bir indirim tanımlamak isteriz.',
       confidence: 100,
       orderCreated: false,
       sessionId,
@@ -4956,11 +4961,11 @@ export class AiBrainService {
     const dateConfirmation = !!findBirthday(lastAssistant) &&
       /(dogru|teyit)/i.test(assistantFolded) &&
       !/(sipari[s\u015f]|onayl[i\u0131]yor musunuz)/i.test(assistantFolded);
-    const negative = /(hayir|degil|yanlis|onaylam|istemiyorum|soylemedim|soylemeyecegim|vermeyecegim|paylasmayacagim|gerek\s*yok|vazgec|bosver)/i.test(folded);
+    const negative = /(hayir|degil|yanlis|onaylam|istemiyorum|istemem|vermiyorum|veremem|vermeyecegim|soylemedim|soylemeyecegim|soylemem|paylasmayacagim|paylasmiyorum|gerek\s*yok|vazgec|bosver)/i.test(folded);
     const affirmative = !negative && /(evet|tamam|dogru|onay|kabul|olur|peki)/i.test(folded);
     const discountAsked = /(indirim|s[u\u00fc]rpriz|hediye)/i.test(folded);
 
-    const askBirthdayReply = 'Do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Do\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131r m\u0131s\u0131n\u0131z?';
+    const askBirthdayReply = 'Efendim do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc de \u00f6\u011frenebilir miyiz? O \u00f6zel g\u00fcnde size s\u00fcrpriz bir indirim tan\u0131mlamak isteriz.';
     const discountReply: BrainOutput = {
       reply: askBirthdayReply,
       confidence: 100,
@@ -4972,7 +4977,7 @@ export class AiBrainService {
       duplicateWarning,
       intent: 'PRODUCT_INFO',
     };
-    const savedReply = 'Do\u011fum tarihinizi kaydettim; size \u00f6zel indirimimizden bir sonraki sipari\u015finizde yararlanabilirsiniz.';
+    const savedReply = 'Payla\u015ft\u0131\u011f\u0131n\u0131z i\u00e7in te\u015fekk\u00fcrler, do\u011fum tarihinizi kaydettim.';
     const notSavedReply = 'Do\u011fum tarihinizi not ald\u0131m; kay\u0131t s\u0131ras\u0131nda bir sorun olu\u015ftu, i\u015fletmemiz kontrol edecek.';
     const congratulationOnlyReply = (name?: string) =>
       `${customerSalutation(name)} do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc \u015fimdiden kutlar; sa\u011fl\u0131kl\u0131 mutlu y\u0131llar dileriz.`;
@@ -4988,8 +4993,8 @@ export class AiBrainService {
       return {
         ...discountReply,
         reply: cargoWanted
-          ? 'Peki efendim, anl\u0131yorum; bu konuyu bir daha sormam. Sipari\u015finiz al\u0131nd\u0131; bug\u00fcn kargoya vermeyi hedefliyoruz. Kargonuz yola \u00e7\u0131kt\u0131\u011f\u0131nda takip bilgilerini sizinle payla\u015faca\u011f\u0131z.'
-          : 'Peki efendim, anl\u0131yorum; bu konuyu bir daha sormam.',
+          ? 'Tabii ki efendim, karar\u0131n\u0131za sayg\u0131 duyuyorum. Sipari\u015finiz al\u0131nd\u0131; bug\u00fcn kargoya vermeyi hedefliyoruz. Kargonuz yola \u00e7\u0131kt\u0131\u011f\u0131nda takip bilgilerini sizinle payla\u015faca\u011f\u0131z.'
+          : 'Tabii ki efendim, karar\u0131n\u0131za sayg\u0131 duyuyorum.',
       };
     }
 
@@ -5185,7 +5190,7 @@ export class AiBrainService {
         'Ödemeniz kontrol edildikten sonra siparişiniz onaylanıp hazırlanacak; kargoya verildiğinde takip bilgisini paylaşacağız.',
       ];
       if (askBirthday) {
-        parts.push('Efendim doğum gününüzü öğrenebilir miyim? Özel gününüzde size sürpriz indirim yapmak isteriz.');
+        parts.push('Efendim doğum gününüzü de öğrenebilir miyiz? O özel günde size sürpriz bir indirim tanımlamak isteriz.');
       }
       reply = parts.filter(Boolean).join(' ');
       await this.patchSessionState(sessionId, {

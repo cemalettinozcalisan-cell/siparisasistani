@@ -396,7 +396,8 @@ export class CargoTrackingService {
       const companyLabel = company === 'mock' ? 'Test Kargo (Sandbox)' : company;
       const tenantName = await this.getTenantCompanyName(tenantId);
       const signature = tenantName || 'SiparişAsistanı';
-      const message = `Merhaba ${customer?.name || order.customer_name || 'Değerli Müşterimiz'}, #${order.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${companyLabel}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\n\n${signature}`;
+      const customerName = String(order.customer_name || customer?.name || '').trim() || 'Değerli Müşterimiz';
+      const message = `Merhaba Sayın ${customerName}, #${order.order_number} nolu siparişiniz kargoya verilmiştir.\nKargo Firması: ${companyLabel}\nTakip No: ${trackingNumber}${trackingUrl ? `\nTakip: ${trackingUrl}` : ''}\nŞimdiden afiyet olsun efendim.\n\n${signature}`;
       let lastError = '';
 
       // Instagram siparişinde önce pencere kontrolü + Instagram DM; dışındaysa WhatsApp/SMS fallback.
