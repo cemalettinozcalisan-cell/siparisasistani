@@ -1,9 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CheckCheck, CreditCard, ShoppingBag, Truck, UserCheck, PhoneCall, AlertTriangle, ChevronRight, Clock, Layers, Bell, BellRing, Package, Eye } from 'lucide-react';
 import { WhatsAppIcon, ChannelIconType } from '@/components/channel-icons';
+import { Pagination } from '@/components/pagination';
+
+const PAGE_SIZE = 10;
 
 const NOTIF_CONFIG: Record<string, { label: string; icon: ChannelIconType; gradient: string; }> = {
   new_order: { label: 'Sipariş', icon: ShoppingBag, gradient: 'from-blue-500 to-cyan-500' },
@@ -27,32 +30,50 @@ export default function NotificationsPage() {
   const [notifications, setNotifications] = useState<Record<string, unknown>[]>([]);
   const [filter, setFilter] = useState('all');
   const [tid, setTid] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [loading, setLoading] = useState(false);
   const router = useRouter();
 
   useEffect(() => { import('@/lib/tenant').then(m => setTid(m.getTenantId())); }, []);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!tid) return;
+    setLoading(true);
     try {
-      const res = await fetch(`/api/notifications-api/${tid}?limit=100`);
+      const params = new URLSearchParams();
+      params.set('paged', '1');
+      params.set('page', String(page));
+      params.set('limit', String(PAGE_SIZE));
+      if (filter !== 'all') params.set('type', filter);
+      const res = await fetch(`/api/notifications-api/${tid}?${params.toString()}`);
       const data = await res.json();
-      if (Array.isArray(data)) setNotifications(data.length > 0 ? data : getMockNotifications());
-    } catch { setNotifications(getMockNotifications()); }
-  };
-  useEffect(() => { load(); }, [tid]);
+      if (data && Array.isArray(data.items)) {
+        setNotifications(data.items);
+        setTotal(Number(data.total) || 0);
+        setCounts(data.counts || {});
+        setUnreadCount(Number(data.unreadCount) || 0);
+        const totalPages = Number(data.totalPages) || 0;
+        if (totalPages > 0 && page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
+      }
+    } catch {
+      setNotifications([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [tid, filter, page]);
 
-  const getMockNotifications = () => [
-    { id: 'n1', type: 'new_order', title: 'Yeni Sipariş', message: '#26-00001 - 1.780 TL tutarında yeni sipariş', status: 'unread', created_at: new Date(Date.now() - 300000).toISOString() },
-    { id: 'n2', type: 'payment', title: 'Ödeme Alındı', message: '#26-00001 - Ödeme onaylandı (IBAN)', status: 'unread', created_at: new Date(Date.now() - 600000).toISOString() },
-    { id: 'n3', type: 'cargo', title: 'Kargo Gönderildi', message: '#25-00003 - MNG Kargo ile gönderildi (Takip: 1234567890)', status: 'read', created_at: new Date(Date.now() - 86400000).toISOString() },
-    { id: 'n4', type: 'human_request', title: 'Yetkili Talebi', message: 'Müşteri iade talebinde bulundu, insan müdahalesi gerekiyor', status: 'read', created_at: new Date(Date.now() - 172800000).toISOString() },
-    { id: 'n5', type: 'warning', title: 'Stok Uyarısı', message: 'Dana Parmak Sucuk stokta 5 KG altına düştü', status: 'unread', created_at: new Date(Date.now() - 3600000).toISOString() },
-    { id: 'n6', type: 'payment', title: 'Ödeme Alındı', message: '#25-00004 - Ödeme onaylandı (Kredi Kartı)', status: 'read', created_at: new Date(Date.now() - 259200000).toISOString() },
-  ];
+  useEffect(() => { void load(); }, [load]);
 
   const markRead = async (id: string) => {
     await fetch(`/api/notifications-api/${tid}/read/${id}`, { method: 'PUT' }).catch(() => {});
-    setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, status: 'read' } : n));
+    await load();
   };
 
   const handleClick = (n: Record<string, unknown>) => {
@@ -61,14 +82,14 @@ export default function NotificationsPage() {
 
   const markAllRead = async () => {
     await fetch(`/api/notifications-api/${tid}/read-all`, { method: 'PUT' }).catch(() => {});
-    setNotifications((prev) => prev.map((n) => ({ ...n, status: 'read' })));
+    await load();
   };
 
-  const filtered = filter === 'all' ? notifications : notifications.filter((n) => n.type === filter);
-  const unread = notifications.filter((n) => n.status === 'unread').length;
+  const filtered = notifications;
+  const unread = unreadCount;
   const filterList = ['all', ...Object.keys(NOTIF_CONFIG)];
 
-  const getCount = (key: string) => key === 'all' ? notifications.length : notifications.filter(n => n.type === key).length;
+  const getCount = (key: string) => counts[key] ?? 0;
 
   return (
     <div className="p-4 md:p-6 space-y-5 max-w-4xl">
@@ -100,7 +121,7 @@ export default function NotificationsPage() {
           const active = filter === key;
           const count = getCount(key);
           return (
-            <button key={key} onClick={() => setFilter(key)}
+            <button key={key} onClick={() => { setFilter(key); setPage(1); }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all ${
                 active
                   ? 'text-white shadow-sm ' + (cfg ? `bg-gradient-to-r ${cfg.gradient}` : 'bg-gradient-to-r from-slate-600 to-slate-700')
@@ -120,7 +141,11 @@ export default function NotificationsPage() {
 
       {/* Notification List */}
       <div className="space-y-2">
-        {filtered.length === 0 ? (
+        {loading && filtered.length === 0 ? (
+          <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-12 text-center text-sm text-slate-400">
+            Yükleniyor...
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-12 text-center">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-100 dark:bg-slate-700 flex items-center justify-center mb-4">
               <Layers size={24} className="text-slate-400" />
@@ -177,6 +202,8 @@ export default function NotificationsPage() {
           );
         })}
       </div>
+
+      <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
     </div>
   );
 }

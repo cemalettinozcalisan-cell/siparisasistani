@@ -7,6 +7,9 @@ import { useSearchParams } from 'next/navigation';
 import { PhoneCall, Instagram, Globe, MessageSquare, Search, X, Edit3, Trash2, Truck, Eye, AlertTriangle, Volume2, VolumeX, RefreshCw, Printer, Filter, MapPin, ShoppingBag, Clock, Banknote, CreditCard, Wallet, CheckCircle2, Ban, Package, Sparkles, BellRing, Pencil, Phone, ArrowDownUp } from 'lucide-react';
 import { WhatsAppIcon } from '@/components/channel-icons';
 import { ChatHistoryDrawer } from '@/components/chat-history-drawer';
+import { Pagination } from '@/components/pagination';
+
+const PAGE_SIZE = 10;
 
 function authHeaders(): Record<string, string> {
   try {
@@ -208,10 +211,13 @@ function OrdersPageContent() {
   const initialTab = searchParams.get('tab') || 'active';
   const [activeTab, setActiveTab] = useState<'active' | 'history'>(initialTab === 'history' ? 'history' : 'active');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [totalOrders, setTotalOrders] = useState(0);
+  const [page, setPage] = useState(1);
   const [showFilter, setShowFilter] = useState(false);
   const [filterChannel, setFilterChannel] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [selected, setSelected] = useState<Order | null>(null);
   const [items, setItems] = useState<OrderItem[]>([]);
@@ -229,8 +235,9 @@ function OrdersPageContent() {
   const [products, setProducts] = useState<Array<{ productName: string; unit: string; price: number }>>([]);
   const [productSearch, setProductSearch] = useState<Record<number, { open: boolean; query: string }>>({});
   const audioCtx = useRef<AudioContext | null>(null);
-  const prevIdsRef = useRef<Set<string>>(new Set());
-  const inFlightRef = useRef(false);
+  const latestOrderIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const listRef = useRef<HTMLDivElement>(null);
   const tid = getTenantId();
 
   useEffect(() => {
@@ -266,34 +273,55 @@ function OrdersPageContent() {
     } catch (e) { console.error(e); }
   }, [soundEnabled]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeTab, filterChannel, filterStatus, debouncedSearch, sortOrder]);
+
   const loadOrders = useCallback(async () => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
+    const seq = ++loadSeqRef.current;
     try {
       const params = new URLSearchParams();
+      params.set('paged', '1');
+      params.set('page', String(page));
+      params.set('limit', String(PAGE_SIZE));
+      params.set('tab', activeTab);
+      if (filterStatus !== 'all') params.set('status_filter', filterStatus);
       if (filterChannel !== 'all') params.set('source', filterChannel);
-      params.set('limit', '100');
+      if (debouncedSearch) params.set('q', debouncedSearch);
+      params.set('sort', sortOrder);
       params.set('items', 'false');
       const res = await fetch(`/api/orders-list/${tid}?${params.toString()}`, { headers: authHeaders() });
       const data = await res.json();
-      if (Array.isArray(data)) {
-        const newOrders = data as Order[];
-        const newIds = new Set(newOrders.map((o) => o.id));
-        if (prevIdsRef.current.size > 0) {
-          for (const o of newOrders) {
-            if (!prevIdsRef.current.has(o.id)) {
-              setNotification({ id: o.id, name: o.customer_name || 'Yeni Müşteri' });
-              beep();
-              setTimeout(() => setNotification(null), 4000);
-              break;
-            }
+      if (seq !== loadSeqRef.current) return;
+      if (data && Array.isArray(data.items)) {
+        const newOrders = data.items as Order[];
+        const latestId = data.latestOrderId ? String(data.latestOrderId) : null;
+        if (latestId) {
+          const previousLatest = latestOrderIdRef.current;
+          if (previousLatest && latestId !== previousLatest) {
+            const latestName = String(data.latestOrderName || newOrders.find((o) => o.id === latestId)?.customer_name || 'Yeni Müşteri');
+            setNotification({ id: latestId, name: latestName });
+            beep();
+            setTimeout(() => setNotification(null), 4000);
           }
+          latestOrderIdRef.current = latestId;
         }
-        prevIdsRef.current = newIds;
+        const total = Number(data.total) || 0;
+        const totalPages = Number(data.totalPages) || 0;
+        if (totalPages > 0 && page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
         setOrders(newOrders);
+        setTotalOrders(total);
       }
-    } catch (e) { console.error(e); } finally { inFlightRef.current = false; }
-  }, [filterChannel, beep]);
+    } catch (e) { console.error(e); }
+  }, [tid, page, activeTab, filterStatus, filterChannel, debouncedSearch, sortOrder, beep]);
 
   useEffect(() => {
     const refreshIfVisible = () => {
@@ -451,29 +479,7 @@ function OrdersPageContent() {
     setShowEdit(true);
   };
 
-  const isActive = (status: string) => ACTIVE_STATUSES.includes(normalizeOrderStatus(status));
-  const isHistory = (status: string) => HISTORY_STATUSES.includes(normalizeOrderStatus(status));
-
-  const filtered = orders.filter((o) => {
-    const statusKey = normalizeOrderStatus(o.status);
-    if (activeTab === 'active' && !isActive(o.status)) return false;
-    if (activeTab === 'history' && !isHistory(o.status)) return false;
-    if (filterStatus !== 'all') {
-      if (filterStatus === 'payment' && statusKey !== 'PAYMENT_WAITING') return false;
-      if (filterStatus === 'approved' && statusKey === 'CANCELLED') return false;
-      if (filterStatus === 'cancelled' && statusKey !== 'CANCELLED') return false;
-    }
-    if (search) {
-      const q = search.toLowerCase();
-      if (!String(o.order_number || '').toLowerCase().includes(q) && !String(o.customer_name || '').toLowerCase().includes(q)) return false;
-    }
-    return true;
-  });
-
-  const displayOrders = [...filtered].sort((a, b) => {
-    const diff = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-    return sortOrder === 'asc' ? diff : -diff;
-  });
+  const displayOrders = orders;
 
   return (
     <div className="p-4 space-y-3 h-[calc(100vh-2rem)] flex flex-col">
@@ -487,7 +493,7 @@ function OrdersPageContent() {
           </h1>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-gray-400">{displayOrders.length} sipariş</span>
+          <span className="text-xs text-gray-400">{totalOrders} sipariş</span>
           <button onClick={() => setSoundEnabled(!soundEnabled)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700">
             {soundEnabled ? <Volume2 size={16} className="text-gray-400" /> : <VolumeX size={16} className="text-gray-300" />}
           </button>
@@ -549,7 +555,7 @@ function OrdersPageContent() {
       )}
 
       {/* Order Cards */}
-      <div className="flex-1 overflow-y-auto space-y-2 min-h-0">
+      <div ref={listRef} className="flex-1 overflow-y-auto space-y-2 min-h-0">
         {displayOrders.map((o) => {
           const statusKey = normalizeOrderStatus(o.status);
           const badge = STATUS_BADGE[statusKey] || { label: o.status || 'Bilinmiyor', gradient: 'from-slate-400 to-slate-500' };
@@ -608,6 +614,16 @@ function OrdersPageContent() {
           </div>
         )}
       </div>
+
+      <Pagination
+        page={page}
+        pageSize={PAGE_SIZE}
+        total={totalOrders}
+        onPageChange={(nextPage) => {
+          setPage(nextPage);
+          listRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
 
       {/* Slide-over */}
       {selected && (

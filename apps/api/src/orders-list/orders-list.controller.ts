@@ -9,6 +9,7 @@ import { cleanOptionalText } from '../common/optional-text';
 import { humanizeOrderFields } from '../common/order-update-labels';
 import { OrderEngineService } from '../order-engine/order-engine.service';
 import { normalizePayment } from '../ai/order-normalize';
+import { parsePagination, pageMeta } from '../common/pagination';
 import type { AiOrderInput, OrderChannel, PaymentMethod } from '@siparis/types';
 
 function sameText(a: unknown, b: unknown): boolean {
@@ -58,8 +59,26 @@ export class OrdersListController {
     @Query('q') q?: string,
     @Query('limit') limit?: string,
     @Query('items') items?: string,
+    @Query('paged') paged?: string,
+    @Query('page') page?: string,
+    @Query('tab') tab?: string,
+    @Query('status_filter') statusFilter?: string,
+    @Query('sort') sort?: string,
   ) {
     try {
+      if (paged === '1' || paged === 'true') {
+        return await this.listPaged({
+          tenantId,
+          pageRaw: page,
+          limitRaw: limit,
+          tab,
+          statusFilter,
+          source,
+          q,
+          sort,
+          items,
+        });
+      }
       const includeItems = items !== 'false';
       const columns = [
         'id, order_number, total_price, status, channel, source, created_at, notes, customer_note, cargo_company, cargo_status, tracking_number, payment_method, payment_status, customer_name, customer_phone, customer_address, customer_city, customer_district, customer:customer_id(id, name, phone, city, address, company_name, identity_number, birth_date)',
@@ -138,6 +157,127 @@ export class OrdersListController {
       this.logger.warn(`Orders list Supabase query failed: ${String(e)}, returning mock`);
       return this.getMockOrders(source);
     }
+  }
+
+  private async listPaged(params: {
+    tenantId: string;
+    pageRaw?: string;
+    limitRaw?: string;
+    tab?: string;
+    statusFilter?: string;
+    source?: string;
+    q?: string;
+    sort?: string;
+    items?: string;
+  }) {
+    const { tenantId, pageRaw, limitRaw, tab, statusFilter, source, q, sort, items } = params;
+    const { page, pageSize, from, to } = parsePagination(pageRaw, limitRaw, 10, 100);
+    const includeItems = items !== 'false';
+    const columns = [
+      'id, order_number, total_price, status, channel, source, created_at, notes, customer_note, cargo_company, cargo_status, tracking_number, payment_method, payment_status, customer_name, customer_phone, customer_address, customer_city, customer_district, customer:customer_id(id, name, phone, city, address, company_name, identity_number, birth_date)',
+      includeItems ? 'items:order_items(product_name, quantity, unit, unit_price)' : '',
+    ].filter(Boolean).join(', ');
+
+    const activeTab = tab === 'history' ? 'history' : 'active';
+    const filter = String(statusFilter || 'all').toLowerCase();
+    let query = this.supabase.db
+      .from('orders')
+      .select(columns, { count: 'exact' })
+      .eq('tenant_id', tenantId);
+
+    if (activeTab === 'active') {
+      if (filter === 'payment') query = query.eq('status', 'PAYMENT_WAITING');
+      else query = query.in('status', ['new', 'PAYMENT_WAITING']);
+    } else {
+      query = query.not('status', 'in', '("new","PAYMENT_WAITING")');
+      if (filter === 'cancelled') query = query.eq('status', 'cancelled');
+      else if (filter === 'approved') query = query.not('status', 'eq', 'cancelled');
+    }
+
+    if (source && source !== 'all') query = query.eq('source', source.toUpperCase());
+
+    const safeQ = String(q || '').replace(/[,()]/g, ' ').trim();
+    if (safeQ) {
+      query = query.or(`order_number.ilike.%${safeQ}%,customer_name.ilike.%${safeQ}%`);
+    }
+
+    query = query.order('created_at', { ascending: sort === 'asc' });
+
+    const [listResult, latestResult] = await Promise.all([
+      query.range(from, to),
+      this.supabase.db
+        .from('orders')
+        .select('id, customer_name')
+        .eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    const latest = (latestResult.data || null) as Record<string, unknown> | null;
+    const latestOrderId = latest?.id ? String(latest.id) : null;
+    const latestOrderName = latest?.customer_name ? String(latest.customer_name) : null;
+
+    if (listResult.error) {
+      this.logger.error(`Supabase paged query error: ${JSON.stringify(listResult.error)}`);
+      return {
+        items: [],
+        ...pageMeta(0, page, pageSize),
+        latestOrderId,
+        latestOrderName,
+      };
+    }
+
+    const rawOrders = (listResult.data || []) as unknown as Record<string, unknown>[];
+    const taxOfficeByCustomer = new Map<string, string>();
+    const customerIds = Array.from(new Set(
+      rawOrders
+        .map((o) => String((o.customer as Record<string, unknown> | null)?.id || ''))
+        .filter(Boolean),
+    ));
+    if (customerIds.length) {
+      try {
+        const { data: offices, error: officeError } = await this.supabase.db
+          .from('customers')
+          .select('id, tax_office')
+          .eq('tenant_id', tenantId)
+          .in('id', customerIds);
+        if (!officeError) {
+          for (const row of (offices || []) as Record<string, unknown>[]) {
+            const id = String(row.id || '');
+            const office = String(row.tax_office || '').trim();
+            if (id && office) taxOfficeByCustomer.set(id, office);
+          }
+        }
+      } catch { /* kolon yoksa yoksay */ }
+    }
+
+    const results = rawOrders.map((o: Record<string, unknown>) => ({
+      id: o.id, order_number: o.order_number, total_price: o.total_price,
+      status: o.status, channel: o.channel, source: o.source || 'PHONE',
+      notes: o.notes || '', customer_note: (o as any).customer_note || (o as any).notes || '',
+      cargo_company: o.cargo_company || '', tracking_number: o.tracking_number || '',
+      cargo_status: o.cargo_status || '',
+      payment_method: o.payment_method || '', payment_status: o.payment_status || '',
+      created_at: o.created_at,
+      customer_name: (o as any).customer_name || (o.customer as Record<string, unknown>)?.name || '',
+      customer_phone: normalizeTrPhone(String((o as any).customer_phone || (o.customer as Record<string, unknown>)?.phone || '')),
+      customer_city: (o as any).customer_city || (o.customer as Record<string, unknown>)?.city || '',
+      customer_district: (o as any).customer_district || '',
+      customer_address: (o as any).customer_address || (o.customer as Record<string, unknown>)?.address || '',
+      customer_birthday: (o.customer as Record<string, unknown>)?.birth_date || '',
+      customer_identity: cleanOptionalText((o.customer as Record<string, unknown>)?.identity_number),
+      customer_company: cleanOptionalText((o.customer as Record<string, unknown>)?.company_name),
+      customer_tax_office: cleanOptionalText(taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || ''))),
+      tax_office: cleanOptionalText(taxOfficeByCustomer.get(String((o.customer as Record<string, unknown> | null)?.id || ''))),
+    }));
+
+    return {
+      items: results,
+      ...pageMeta(listResult.count || 0, page, pageSize),
+      latestOrderId,
+      latestOrderName,
+    };
   }
 
   private getMockOrders(sourceFilter?: string): Record<string, unknown>[] {
