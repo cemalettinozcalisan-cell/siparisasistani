@@ -585,6 +585,14 @@ export class AiBrainService {
     const closingReply = await this.maybeHandleTextClosing(input, lastMessage, sessionId, duplicateWarning);
     if (closingReply) return closingReply;
 
+    const paymentMethodDiscountReply = await this.maybeHandlePaymentMethodDiscountQuestion(
+      input,
+      lastMessage,
+      sessionId,
+      duplicateWarning,
+    );
+    if (paymentMethodDiscountReply) return paymentMethodDiscountReply;
+
     const pendingIbanReply = await this.maybeHandlePendingIbanAck(input, lastMessage, sessionId, duplicateWarning);
     if (pendingIbanReply) return pendingIbanReply;
 
@@ -4001,6 +4009,10 @@ export class AiBrainService {
       }
       return null;
     }
+    const birthdayContext = /(dogum|birthday|ozel\s+gununuzde)/i.test(lastAssistantFolded)
+      && /(gun|tarih|indirim|surpriz)/i.test(lastAssistantFolded);
+    const sideQuestion = /\?|(nasil|ne\s*zaman|nerede|hangi|ne\s*kadar|haber|bilgi|indirim|sor|ogren|yararlan)/i.test(folded);
+    if (birthdayContext && sideQuestion && !paymentCue) return null;
     const pendingAck = /(birazdan|biraz\s*sonra|gonderince|gönderince|gonderecegim|göndereceğim|gondereyim|göndereyim|atacagim|atacağım|atarim|atarım|atayim|atayım|odeyince|ödeyince|yazarim|yazarım|bilgi\s*veririm|dekont|havale|eft|iban|gonderdim|gönderdim|tamam|tamamdir|tamamdır|olur|peki)/i.test(folded);
     if (!pendingAck) return null;
 
@@ -4699,6 +4711,39 @@ export class AiBrainService {
       return 'Siparişiniz için dekont onayı bekliyoruz. Onaylandığında özenle hazırlayıp kargoya vereceğiz; kargoya teslim edildiğinde takip bilgisini paylaşacağız.';
     }
     return 'Siparişiniz özenle hazırlanıyor. Bugün kargoya verilmesi için elimizden geleni yapıyoruz; kargoya teslim edildiğinde takip bilgisini sizinle paylaşacağız.';
+  }
+
+  private async maybeHandlePaymentMethodDiscountQuestion(
+    input: BrainInput,
+    lastMessage: string,
+    sessionId: string,
+    duplicateWarning?: string,
+  ): Promise<BrainOutput | null> {
+    if (input.channel !== 'instagram' && input.channel !== 'whatsapp') return null;
+    const text = foldTr(lastMessage);
+    if (!/(havale|eft|iban)/i.test(text)) return null;
+    if (!/(indirim|iskonto|kampanya|promosyon)/i.test(text)) return null;
+    if (/(dogum|birthday|surpriz)/i.test(text)) return null;
+
+    const lastAssistant = [...input.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || '';
+    const lastAssistantFolded = foldTr(lastAssistant);
+    const birthdayInfoFollowUp = /(dogum|birthday|ozel\s+gununuzde)/i.test(lastAssistantFolded)
+      && /(nasil\s+haber|haberim|bilgi|nasil\s+ogren|nasil\s+yararlan|nasil\s+kullan)/i.test(text);
+    if (birthdayInfoFollowUp) return null;
+
+    return {
+      reply: 'Efendim şu an Havale/EFT için ekstra bir indirimimiz bulunmuyor; siparişinizi Havale/EFT ile mi yoksa kapıda ödeme ile mi tamamlamak istersiniz?',
+      confidence: 100,
+      orderCreated: false,
+      sessionId,
+      needsHuman: false,
+      maintenanceMode: false,
+      afterHours: false,
+      duplicateWarning,
+      intent: 'PRODUCT_INFO',
+    };
   }
 
   private async maybeHandleInstagramDiscountQuestion(
