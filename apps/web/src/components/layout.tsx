@@ -383,7 +383,7 @@ function LayoutInner({ children }: { children: React.ReactNode }) {
               <ThemeToggle />
               <NotificationBell />
               {isDashboard && usage && (
-                <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 text-xs shadow-md shadow-orange-500/25">
+                <div className="hidden 2xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 text-xs shadow-md shadow-orange-500/25">
                   <BarChart3 size={13} className="text-white/90" />
                   <span className="font-medium text-white">Sipariş Hakkı:</span>
                   <span className="font-bold text-white tabular-nums">{remaining} / {orderLimit}</span>
