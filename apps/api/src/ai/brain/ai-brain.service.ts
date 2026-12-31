@@ -1680,7 +1680,12 @@ export class AiBrainService {
       };
     }
 
-    if (finalIntent && !validation.valid && !addressBlocked && !paymentBlocked && !infoRequest) {
+    const activeFreeShippingOffer =
+      !productBlocked && !closingMessage && !infoRequest && !quantityMissing && !parsed.confirmed
+        ? (freeShippingOfferReply || preliminaryFreeShippingOffer)
+        : null;
+
+    if (finalIntent && !validation.valid && !addressBlocked && !paymentBlocked && !infoRequest && !activeFreeShippingOffer) {
       const validationText = validation.errors.join(' | ');
       this.logger.warn(`Order validation failed: ${validationText}`);
       let reply = 'Sipari\u015finizi olu\u015fturmak i\u00e7in birka\u00e7 bilgiyi netle\u015ftirmem gerekiyor. Ad soyad, teslimat adresi ve telefon numaran\u0131z\u0131 teyit edebilir miyiz?';
@@ -4966,6 +4971,8 @@ export class AiBrainService {
     const discountAsked = /(indirim|s[u\u00fc]rpriz|hediye)/i.test(folded);
 
     const askBirthdayReply = 'Efendim do\u011fum g\u00fcn\u00fcn\u00fcz\u00fc de \u00f6\u011frenebilir miyiz? O \u00f6zel g\u00fcnde size s\u00fcrpriz bir indirim tan\u0131mlamak isteriz.';
+    const discountAnswerReply = 'Evet efendim, do\u011fum g\u00fcn\u00fcn\u00fczde size \u00f6zel bir indirimimiz var. Do\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131r m\u0131s\u0131n\u0131z?';
+    const discountInfoReply = 'Efendim do\u011fum g\u00fcn\u00fcn\u00fcz yakla\u015ft\u0131\u011f\u0131nda size bilgi verece\u011fiz; o g\u00fcn geldi\u011finde sipari\u015f vermek isterseniz \u00f6zel bir indirim tan\u0131mlayaca\u011f\u0131z. Do\u011fum tarihinizi g\u00fcn, ay ve y\u0131l olarak payla\u015f\u0131rsan\u0131z hemen ekleyelim.';
     const discountReply: BrainOutput = {
       reply: askBirthdayReply,
       confidence: 100,
@@ -4998,8 +5005,15 @@ export class AiBrainService {
       };
     }
 
-    if (discountAsked && (askedBirthday || dateConfirmation || birthdayThanks) && !findBirthdayIntent(lastMessage)) {
-      return { ...discountReply, reply: askBirthdayReply };
+    const birthdayContext = askedBirthday || dateConfirmation || birthdayThanks;
+    const hasBirthdayIntent = !!findBirthdayIntent(lastMessage);
+    const discountInfoAsked = birthdayContext && !hasBirthdayIntent &&
+      /(nasil\s+haber|haberim\s+olacak|nasil\s+ogren|nasil\s+haber\s+al|nasil\s+yararlan|nasil\s+kullan|bilgi\s+ver|bilgilendir|haber\s+ver|indirim.*ne\s*zaman|ne\s*zaman.*indirim|indirim.*nasil|nasil.*indirim)/i.test(folded);
+    if (discountInfoAsked) {
+      return { ...discountReply, reply: discountInfoReply };
+    }
+    if (discountAsked && birthdayContext && !hasBirthdayIntent) {
+      return { ...discountReply, reply: discountAnswerReply };
     }
 
     // "2 Aralık 1962, doğru mudur?" sorusuna "Evet" cevabı: tarihi asistan
