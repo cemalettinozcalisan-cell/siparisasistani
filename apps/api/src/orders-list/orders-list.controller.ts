@@ -64,6 +64,8 @@ export class OrdersListController {
     @Query('tab') tab?: string,
     @Query('status_filter') statusFilter?: string,
     @Query('sort') sort?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
     try {
       if (paged === '1' || paged === 'true') {
@@ -77,6 +79,8 @@ export class OrdersListController {
           q,
           sort,
           items,
+          from,
+          to,
         });
       }
       const includeItems = items !== 'false';
@@ -169,8 +173,10 @@ export class OrdersListController {
     q?: string;
     sort?: string;
     items?: string;
+    from?: string;
+    to?: string;
   }) {
-    const { tenantId, pageRaw, limitRaw, tab, statusFilter, source, q, sort, items } = params;
+    const { tenantId, pageRaw, limitRaw, tab, statusFilter, source, q, sort, items, from: fromDate, to: toDate } = params;
     const { page, pageSize, from, to } = parsePagination(pageRaw, limitRaw, 10, 100);
     const includeItems = items !== 'false';
     const columns = [
@@ -178,7 +184,7 @@ export class OrdersListController {
       includeItems ? 'items:order_items(product_name, quantity, unit, unit_price)' : '',
     ].filter(Boolean).join(', ');
 
-    const activeTab = tab === 'history' ? 'history' : 'active';
+    const activeTab = tab === 'history' ? 'history' : tab === 'all' ? 'all' : 'active';
     const filter = String(statusFilter || 'all').toLowerCase();
     let query = this.supabase.db
       .from('orders')
@@ -188,13 +194,15 @@ export class OrdersListController {
     if (activeTab === 'active') {
       if (filter === 'payment') query = query.eq('status', 'PAYMENT_WAITING');
       else query = query.in('status', ['new', 'PAYMENT_WAITING']);
-    } else {
+    } else if (activeTab === 'history') {
       query = query.not('status', 'in', '("new","PAYMENT_WAITING")');
       if (filter === 'cancelled') query = query.eq('status', 'cancelled');
       else if (filter === 'approved') query = query.not('status', 'eq', 'cancelled');
     }
 
     if (source && source !== 'all') query = query.eq('source', source.toUpperCase());
+    if (fromDate) query = query.gte('created_at', `${fromDate}T00:00:00.000Z`);
+    if (toDate) query = query.lte('created_at', `${toDate}T23:59:59.999Z`);
 
     const safeQ = String(q || '').replace(/[,()]/g, ' ').trim();
     if (safeQ) {

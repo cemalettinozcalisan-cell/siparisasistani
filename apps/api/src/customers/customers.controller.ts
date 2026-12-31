@@ -2,6 +2,7 @@ import { Controller, Get, Post, Put, Param, Body, Query, Delete } from '@nestjs/
 import { SupabaseService } from '../common/supabase.client';
 import { TimelineService } from '../timeline/timeline.service';
 import { normalizeTrPhone } from '../common/phone';
+import { parsePagination, pageMeta } from '../common/pagination';
 
 @Controller('customers')
 export class CustomersController {
@@ -11,8 +12,17 @@ export class CustomersController {
   ) {}
 
   @Get(':tenantId')
-  async list(@Param('tenantId') tenantId: string, @Query('q') q?: string) {
+  async list(
+    @Param('tenantId') tenantId: string,
+    @Query('q') q?: string,
+    @Query('paged') paged?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
     try {
+      if (paged === '1' || paged === 'true') {
+        return await this.listPaged(tenantId, q, page, limit);
+      }
       let query = this.supabase.db
         .from('customers')
         .select('id, name, phone, city, address, created_at, balance, credit_limit, payment_term, birth_date')
@@ -81,6 +91,74 @@ export class CustomersController {
     } catch (e) {
       return this.getMockCustomers();
     }
+  }
+
+  private async listPaged(tenantId: string, q?: string, pageRaw?: string, limitRaw?: string) {
+    const { page, pageSize, from, to } = parsePagination(pageRaw, limitRaw, 10, 100);
+    let query = this.supabase.db
+      .from('customers')
+      .select('id, name, phone, city, address, created_at, balance, credit_limit, payment_term, birth_date', { count: 'exact' })
+      .eq('tenant_id', tenantId)
+      .is('deleted_at', null);
+
+    const safeQ = String(q || '').replace(/[,()]/g, ' ').trim();
+    if (safeQ) {
+      query = query.or(`name.ilike.%${safeQ}%,phone.ilike.%${safeQ}%`);
+    }
+
+    const { data: customers, error, count } = await query
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      return { items: [], ...pageMeta(0, page, pageSize) };
+    }
+
+    const rows = (customers || []) as Record<string, unknown>[];
+    const customerIds = rows.map((c) => String(c.id || '')).filter(Boolean);
+    const orderCounts: Record<string, number> = {};
+    const channelInfo: Record<string, { channel: string; source: string }> = {};
+
+    if (customerIds.length > 0) {
+      const [{ data: orders }, { data: latestOrders }] = await Promise.all([
+        this.supabase.db
+          .from('orders')
+          .select('customer_id, id')
+          .eq('tenant_id', tenantId)
+          .in('customer_id', customerIds),
+        this.supabase.db
+          .from('orders')
+          .select('customer_id, channel, source, created_at')
+          .eq('tenant_id', tenantId)
+          .in('customer_id', customerIds)
+          .order('created_at', { ascending: false }),
+      ]);
+
+      (orders || []).forEach((o: Record<string, unknown>) => {
+        const cid = String(o.customer_id || '');
+        if (cid) orderCounts[cid] = (orderCounts[cid] || 0) + 1;
+      });
+
+      const seen = new Set<string>();
+      (latestOrders || []).forEach((o: Record<string, unknown>) => {
+        const cid = String(o.customer_id || '');
+        if (cid && !seen.has(cid)) {
+          seen.add(cid);
+          channelInfo[cid] = { channel: String(o.channel || ''), source: String(o.source || '') };
+        }
+      });
+    }
+
+    const items = rows.map((c: Record<string, unknown>) => ({
+      ...c,
+      phone: normalizeTrPhone(String(c.phone || '')),
+      order_count: orderCounts[String(c.id || '')] || 0,
+      total_spent: 0,
+      last_channel: channelInfo[String(c.id || '')]?.channel || '',
+      last_source: channelInfo[String(c.id || '')]?.source || '',
+    }));
+
+    return { items, ...pageMeta(count || 0, page, pageSize) };
   }
 
   private getMockCustomers(): Record<string, unknown>[] {

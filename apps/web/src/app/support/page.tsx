@@ -1,8 +1,11 @@
 'use client';
 
-import { useEffect, useState, useRef, Suspense } from 'react';
+import { useCallback, useEffect, useState, useRef, Suspense } from 'react';
 import { LifeBuoy, Send, Sparkles, Bot, MessageSquare, Plus } from 'lucide-react';
 import { getTenantId } from '@/lib/tenant';
+import { Pagination } from '@/components/pagination';
+
+const PAGE_SIZE = 10;
 
 interface ChatSession {
   id: string;
@@ -29,18 +32,38 @@ export default function SupportPage() {
 function SupportContent() {
   const tid = getTenantId();
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [sessionPage, setSessionPage] = useState(1);
+  const [sessionTotal, setSessionTotal] = useState(0);
   const [activeSession, setActiveSession] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const loadSessions = () => {
-    fetch(`/api/support/${tid}/chat/sessions`)
+  const loadSessions = useCallback(() => {
+    if (!tid) return;
+    const params = new URLSearchParams();
+    params.set('paged', '1');
+    params.set('page', String(sessionPage));
+    params.set('limit', String(PAGE_SIZE));
+    fetch(`/api/support/${tid}/chat/sessions?${params.toString()}`)
       .then(r => r.json())
-      .then(d => { if (Array.isArray(d)) setSessions(d); })
+      .then(d => {
+        if (d && Array.isArray(d.items)) {
+          const totalPages = Number(d.totalPages) || 0;
+          if (totalPages > 0 && sessionPage > totalPages) {
+            setSessionPage(totalPages);
+            return;
+          }
+          setSessions(d.items);
+          setSessionTotal(Number(d.total) || 0);
+        } else if (Array.isArray(d)) {
+          setSessions(d);
+          setSessionTotal(d.length);
+        }
+      })
       .catch(() => {});
-  };
+  }, [tid, sessionPage]);
 
   const loadMessages = (sessionId: string) => {
     fetch(`/api/support/${tid}/chat/sessions/${sessionId}`)
@@ -51,7 +74,7 @@ function SupportContent() {
 
   useEffect(() => {
     loadSessions();
-  }, []);
+  }, [loadSessions]);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -84,7 +107,8 @@ function SupportContent() {
       if (data.sessionId) {
         setActiveSession(data.sessionId);
         loadMessages(data.sessionId);
-        loadSessions();
+        if (sessionPage === 1) loadSessions();
+        else setSessionPage(1);
       }
     } catch {
       setMessages(prev => [...prev, { id: 'err', sender: 'ai', body: 'Bir hata oluştu. Lütfen tekrar deneyin.', created_at: new Date().toISOString() }]);
@@ -130,6 +154,7 @@ function SupportContent() {
               <div className="text-center text-[11px] text-slate-400 py-6">Henüz sohbet yok</div>
             )}
           </div>
+          <Pagination compact page={sessionPage} pageSize={PAGE_SIZE} total={sessionTotal} onPageChange={setSessionPage} />
         </div>
 
         {/* Right: Sohbet */}

@@ -1,9 +1,25 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, FileText, Package as PackageIcon, PhoneCall, Search, ChevronDown, ShoppingBag, Banknote, ShoppingCart, Truck, Calendar, Instagram, Globe, TrendingUp, TrendingDown, MessageSquare, BarChart3 } from 'lucide-react';
 import { WhatsAppIcon } from '@/components/channel-icons';
+import { Pagination } from '@/components/pagination';
 import { getTenantId, getUserRole } from '@/lib/tenant';
+
+const PAGE_SIZE = 10;
+
+const EMPTY_SUMMARY = {
+  totalOrders: 0,
+  totalRevenue: 0,
+  channels: { phone: 0, whatsapp: 0, instagram: 0, sms: 0, website: 0 } as Record<string, number>,
+  statusCounts: {} as Record<string, number>,
+  avgBasket: 0,
+  topProducts: [] as Array<{ name: string; qty: number; revenue: number }>,
+  deliveredCount: 0,
+  wholesaleOrders: 0,
+  wholesaleRevenue: 0,
+  wholesaleCount: 0,
+};
 
 function authHeaders(): Record<string, string> {
   try {
@@ -58,9 +74,14 @@ function getDateRange(option: string): { from: string; to: string } {
 }
 
 export default function ReportsPage() {
-  const [orders, setOrders] = useState<Record<string, unknown>[]>([]);
+  const [summary, setSummary] = useState(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [tableOrders, setTableOrders] = useState<Record<string, unknown>[]>([]);
+  const [tableTotal, setTableTotal] = useState(0);
+  const [tablePage, setTablePage] = useState(1);
+  const [tableLoading, setTableLoading] = useState(true);
   const [dateOption, setDateOption] = useState('last_30');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -73,80 +94,105 @@ export default function ReportsPage() {
   useEffect(() => { setUserRole(getUserRole()); }, []);
   const isOwner = userRole === 'owner';
 
+  const { from: rangeFrom, to: rangeTo } = dateOption === 'custom'
+    ? { from: customFrom, to: customTo }
+    : getDateRange(dateOption);
+
   useEffect(() => {
+    if (!tid) return;
+    let alive = true;
     setLoading(true);
-    const { from, to } = dateOption === 'custom' ? { from: customFrom, to: customTo } : getDateRange(dateOption);
-    fetch(`/api/orders-list/${tid}?limit=500`, { headers: authHeaders() })
+    const params = new URLSearchParams();
+    if (rangeFrom) params.set('from', rangeFrom);
+    if (rangeTo) params.set('to', rangeTo);
+    fetch(`/api/reports/${tid}/summary?${params.toString()}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((data) => {
-        const list = (Array.isArray(data) ? data : []) as Record<string, unknown>[];
-        if (from) {
-          setOrders(list.filter((o) => { const d = String(o.created_at || '').split('T')[0]; return d >= from && d <= (to || from); }));
-        } else { setOrders(list); }
+        if (!alive) return;
+        if (data && typeof data.totalOrders === 'number') {
+          setSummary({ ...EMPTY_SUMMARY, ...data });
+        } else {
+          setSummary(EMPTY_SUMMARY);
+        }
         setLoading(false);
       })
-      .catch(() => { setOrders([]); setLoading(false); });
-  }, [tid, dateOption, customFrom, customTo]);
+      .catch(() => {
+        if (!alive) return;
+        setSummary(EMPTY_SUMMARY);
+        setLoading(false);
+      });
+    return () => { alive = false; };
+  }, [tid, rangeFrom, rangeTo]);
 
-  const { totalOrders, totalRevenue, channels, statusCounts, avgBasket, topProducts, deliveredCount, wholesaleOrders, wholesaleRevenue, wholesaleCount } = useMemo(() => {
-    let rev = 0;
-    const ch: Record<string, number> = { phone: 0, whatsapp: 0, instagram: 0, sms: 0, website: 0 };
-    const st: Record<string, number> = {};
-    const productMap: Record<string, { name: string; qty: number; revenue: number }> = {};
-    let delivered = 0;
-    let wholesaleOrders = 0;
-    let wholesaleRevenue = 0;
-    let wholesaleCount = 0;
-    orders.forEach((o) => {
-      rev += Number(o.total_price || 0);
-      const source = String(o.source || '').toUpperCase();
-      const channel = String(o.channel || 'phone').toLowerCase();
-      const isWholesale = source === 'WHOLESALE';
-      if (isWholesale) {
-        wholesaleOrders++;
-        wholesaleRevenue += Number(o.total_price || 0);
-        const items = o.items as Record<string, unknown>[] | undefined;
-        if (items) wholesaleCount += items.reduce((s, it) => s + Number(it.quantity || 0), 0);
-      }
-      ch[channel] = (ch[channel] || 0) + 1;
-      const status = String(o.status || 'unknown').toUpperCase();
-      st[status] = (st[status] || 0) + 1;
-      if (status === 'DELIVERED' || status === 'COMPLETED') delivered++;
-      const items = o.items as Record<string, unknown>[] | undefined;
-      if (items) {
-        items.forEach((item) => {
-          const name = String(item.product_name || 'Bilinmeyen');
-          const qty = Number(item.quantity || 0);
-          const price = Number(item.unit_price || 0) * qty;
-          if (!productMap[name]) productMap[name] = { name, qty: 0, revenue: 0 };
-          productMap[name].qty += qty;
-          productMap[name].revenue += price;
-        });
-      }
-    });
-    return {
-      totalOrders: orders.length, totalRevenue: rev, channels: ch, statusCounts: st,
-      avgBasket: orders.length > 0 ? Math.round(rev / orders.length) : 0,
-      topProducts: Object.values(productMap).sort((a, b) => b.revenue - a.revenue).slice(0, 8),
-      deliveredCount: delivered,
-      wholesaleOrders, wholesaleRevenue, wholesaleCount,
-    };
-  }, [orders]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const filteredOrders = search
-    ? orders.filter((o) => String(o.order_number || '').toLowerCase().includes(search.toLowerCase()) || String(o.customer_name || '').toLowerCase().includes(search.toLowerCase()))
-    : orders;
+  useEffect(() => { setTablePage(1); }, [rangeFrom, rangeTo, debouncedSearch]);
 
+  useEffect(() => {
+    if (!tid) return;
+    let alive = true;
+    setTableLoading(true);
+    const params = new URLSearchParams();
+    params.set('paged', '1');
+    params.set('tab', 'all');
+    params.set('page', String(tablePage));
+    params.set('limit', String(PAGE_SIZE));
+    params.set('items', 'false');
+    params.set('sort', 'desc');
+    if (rangeFrom) params.set('from', rangeFrom);
+    if (rangeTo) params.set('to', rangeTo);
+    if (debouncedSearch) params.set('q', debouncedSearch);
+    fetch(`/api/orders-list/${tid}?${params.toString()}`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!alive) return;
+        if (data && Array.isArray(data.items)) {
+          const total = Number(data.total) || 0;
+          const totalPages = Number(data.totalPages) || 0;
+          if (totalPages > 0 && tablePage > totalPages) {
+            setTablePage(totalPages);
+            return;
+          }
+          setTableOrders(data.items);
+          setTableTotal(total);
+        } else {
+          setTableOrders([]);
+          setTableTotal(0);
+        }
+        setTableLoading(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setTableOrders([]);
+        setTableTotal(0);
+        setTableLoading(false);
+      });
+    return () => { alive = false; };
+  }, [tid, tablePage, rangeFrom, rangeTo, debouncedSearch]);
+
+  const { totalOrders, totalRevenue, channels, statusCounts, avgBasket, topProducts, deliveredCount, wholesaleOrders, wholesaleRevenue, wholesaleCount } = summary;
   const deliveryRate = totalOrders > 0 ? Math.round((deliveredCount / totalOrders) * 100) : 0;
 
-  const exportPDF = () => {
+  const exportPDF = async () => {
     setDownloadMsg('PDF rapor hazırlanıyor...'); setShowExport(false);
-    const rows = [...filteredOrders].sort((a, b) => {
-      const da = new Date(String(a.created_at)).toDateString();
-      const db = new Date(String(b.created_at)).toDateString();
-      if (db !== da) return db.localeCompare(da);
-      return String(b.order_number || '').localeCompare(String(a.order_number || ''));
-    }).slice(0, 50).map((o) => {
+    try {
+      const params = new URLSearchParams();
+      params.set('paged', '1');
+      params.set('tab', 'all');
+      params.set('page', '1');
+      params.set('limit', '50');
+      params.set('items', 'true');
+      params.set('sort', 'desc');
+      if (rangeFrom) params.set('from', rangeFrom);
+      if (rangeTo) params.set('to', rangeTo);
+      if (debouncedSearch) params.set('q', debouncedSearch);
+      const res = await fetch(`/api/orders-list/${tid}?${params.toString()}`, { headers: authHeaders() });
+      const data = await res.json();
+      const exportOrders = data && Array.isArray(data.items) ? data.items as Record<string, unknown>[] : [];
+      const rows = exportOrders.slice(0, 50).map((o) => {
       const ch = String(o.channel || 'phone').toLowerCase();
       const cfg = CHANNEL_CONFIG.find((c) => c.key === ch);
       const phone = String((o as any).customer_phone || '');
@@ -161,19 +207,27 @@ export default function ReportsPage() {
       if (birthdayRaw) { const d = new Date(String(birthdayRaw)); birthday = !isNaN(d.getTime()) ? d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }) : String(birthdayRaw); }
       const identity = String((o as any).customer_identity || '');
       return `<tr><td>Sipariş No:#${o.order_number || ''}</td><td>${o.customer_name || '-'}</td><td>${company || '-'}</td><td>${phone}</td><td>${city}</td><td>${address}</td><td>${items || '-'}</td><td>${Number(o.total_price || 0).toLocaleString('tr-TR')} TL</td><td>${stCfg?.label || status}</td><td>${cfg?.label || ch}</td><td>${new Date(String(o.created_at)).toLocaleDateString('tr-TR')}</td><td>${birthday || '-'}</td><td>${identity || '-'}</td><td>${identity || '-'}</td></tr>`;
-    }).join('');
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sipariş Raporu</title><style>body{font-family:Arial,sans-serif;margin:20px;color:#333;font-size:12px}h1{color:#4f46e5;border-bottom:2px solid #4f46e5;padding-bottom:6px;font-size:18px}.stats{display:flex;gap:12px;margin:16px 0}.stat{background:#f3f4f6;padding:10px 18px;border-radius:8px;flex:1}.stat .label{font-size:10px;color:#6b7280}.stat .value{font-size:20px;font-weight:bold;color:#111827}table{width:100%;border-collapse:collapse;margin-top:8px;font-size:10px}th{background:#4f46e5;color:#fff;padding:5px 6px;text-align:left}td{padding:4px 6px;border-bottom:1px solid #e5e7eb}.footer{margin-top:20px;font-size:9px;color:#9ca3af;text-align:center;border-top:1px solid #e5e7eb;padding-top:8px}</style></head><body><h1>Sipariş Raporu</h1><p style="color:#6b7280;font-size:11px">${new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' })}</p><div class="stats"><div class="stat"><div class="label">Toplam Sipariş</div><div class="value">${totalOrders}</div></div><div class="stat"><div class="label">Toplam Ciro</div><div class="value">${totalRevenue.toLocaleString('tr-TR')} TL</div></div></div><h2 style="margin-top:20px;color:#374151;font-size:14px">Siparişler</h2><table><thead><tr><th>Sipariş</th><th>Müşteri</th><th>Şirket</th><th>Tel</th><th>Şehir</th><th>Adres</th><th>Ürünler</th><th>Tutar</th><th>Durum</th><th>Kanal</th><th>Tarih</th><th>Doğum Tarihi</th><th>TC</th><th>Vergi No</th></tr></thead><tbody>${rows}</tbody></table><div class="footer">SiparişAsistanı — Otomatik oluşturulmuştur</div></body></html>`;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url; link.download = `Siparis_Raporu_${new Date().toLocaleDateString('tr-TR').replace(/\./g, '-')}.html`;
-    link.click(); URL.revokeObjectURL(url);
-    setDownloadMsg('PDF rapor indirildi'); setTimeout(() => setDownloadMsg(''), 3000);
+      }).join('');
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sipariş Raporu</title><style>body{font-family:Arial,sans-serif;margin:20px;color:#333;font-size:12px}h1{color:#4f46e5;border-bottom:2px solid #4f46e5;padding-bottom:6px;font-size:18px}.stats{display:flex;gap:12px;margin:16px 0}.stat{background:#f3f4f6;padding:10px 18px;border-radius:8px;flex:1}.stat .label{font-size:10px;color:#6b7280}.stat .value{font-size:20px;font-weight:bold;color:#111827}table{width:100%;border-collapse:collapse;margin-top:8px;font-size:10px}th{background:#4f46e5;color:#fff;padding:5px 6px;text-align:left}td{padding:4px 6px;border-bottom:1px solid #e5e7eb}.footer{margin-top:20px;font-size:9px;color:#9ca3af;text-align:center;border-top:1px solid #e5e7eb;padding-top:8px}</style></head><body><h1>Sipariş Raporu</h1><p style="color:#6b7280;font-size:11px">${new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' })}</p><div class="stats"><div class="stat"><div class="label">Toplam Sipariş</div><div class="value">${totalOrders}</div></div><div class="stat"><div class="label">Toplam Ciro</div><div class="value">${totalRevenue.toLocaleString('tr-TR')} TL</div></div></div><h2 style="margin-top:20px;color:#374151;font-size:14px">Siparişler</h2><table><thead><tr><th>Sipariş</th><th>Müşteri</th><th>Şirket</th><th>Tel</th><th>Şehir</th><th>Adres</th><th>Ürünler</th><th>Tutar</th><th>Durum</th><th>Kanal</th><th>Tarih</th><th>Doğum Tarihi</th><th>TC</th><th>Vergi No</th></tr></thead><tbody>${rows}</tbody></table><div class="footer">SiparişAsistanı — Otomatik oluşturulmuştur</div></body></html>`;
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = `Siparis_Raporu_${new Date().toLocaleDateString('tr-TR').replace(/\./g, '-')}.html`;
+      link.click(); URL.revokeObjectURL(url);
+      setDownloadMsg('PDF rapor indirildi'); setTimeout(() => setDownloadMsg(''), 3000);
+    } catch (e) {
+      console.error(e);
+      setDownloadMsg('PDF rapor oluşturulamadı');
+      setTimeout(() => setDownloadMsg(''), 3000);
+    }
   };
 
   const downloadCSV = async () => {
     try {
-      const res = await fetch(`/api/export/comprehensive/${tid}`, { headers: authHeaders() });
+      const params = new URLSearchParams();
+      if (rangeFrom) params.set('from', rangeFrom);
+      if (rangeTo) params.set('to', rangeTo);
+      const res = await fetch(`/api/export/comprehensive/${tid}?${params.toString()}`, { headers: authHeaders() });
       const blob = await res.blob();
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob); link.download = 'siparis_raporu.csv';
@@ -433,9 +487,9 @@ export default function ReportsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50 dark:divide-slate-700/30">
-              {loading && <tr><td colSpan={6} className="px-4 py-12 text-center text-gray-400 text-sm">Yükleniyor...</td></tr>}
-              {!loading && filteredOrders.length === 0 && <tr><td colSpan={6} className="px-4 py-12 text-center text-gray-400 text-sm">Sipariş bulunamadı</td></tr>}
-              {!loading && filteredOrders.slice(0, 30).map((o) => {
+              {tableLoading && <tr><td colSpan={6} className="px-4 py-12 text-center text-gray-400 text-sm">Yükleniyor...</td></tr>}
+              {!tableLoading && tableOrders.length === 0 && <tr><td colSpan={6} className="px-4 py-12 text-center text-gray-400 text-sm">Sipariş bulunamadı</td></tr>}
+              {!tableLoading && tableOrders.map((o) => {
                 const isWholesale = String(o.source || '').toUpperCase() === 'WHOLESALE';
                 const channel = String(o.channel || 'phone').toLowerCase();
                 const chCfg = isWholesale ? { key: 'wholesale', label: 'Toptan', icon: PackageIcon, gradient: 'from-amber-400 to-orange-500' } : (CHANNEL_CONFIG.find((c) => c.key === channel) || CHANNEL_CONFIG[0]);
@@ -461,6 +515,9 @@ export default function ReportsPage() {
               })}
             </tbody>
           </table>
+        </div>
+        <div className="px-5 pb-1">
+          <Pagination page={tablePage} pageSize={PAGE_SIZE} total={tableTotal} onPageChange={setTablePage} />
         </div>
       </div>
     </div>

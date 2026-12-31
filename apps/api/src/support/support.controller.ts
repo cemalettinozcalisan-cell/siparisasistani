@@ -11,8 +11,13 @@ export class SupportController {
 
   /** Chat: sohbet geçmişi (oturumlar) */
   @Get(':tenantId/chat/sessions')
-  async chatSessions(@Param('tenantId') tenantId: string) {
-    return this.chat.listSessions(tenantId);
+  async chatSessions(
+    @Param('tenantId') tenantId: string,
+    @Query('paged') paged?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.chat.listSessions(tenantId, paged === '1' || paged === 'true', page, limit);
   }
 
   /** Chat: bir oturumun mesajları */

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
 import { AiProviderFactory } from '../ai/providers/ai-provider.factory';
 import { SUPPORT_GUIDE } from './support-guide';
+import { parsePagination, pageMeta } from '../common/pagination';
 
 @Injectable()
 export class SupportChatService {
@@ -13,14 +14,29 @@ export class SupportChatService {
   ) {}
 
   /** Esnaf için sohbet geçmişi listesi (başlık + tarih, sıralı) */
-  async listSessions(tenantId: string) {
-    const { data } = await this.supabase.db
+  async listSessions(tenantId: string, paged = false, pageRaw?: string, limitRaw?: string) {
+    if (!paged) {
+      const { data } = await this.supabase.db
+        .from('support_chat_sessions')
+        .select('id, title, created_at, updated_at')
+        .eq('tenant_id', tenantId)
+        .order('updated_at', { ascending: false })
+        .limit(50);
+      return data || [];
+    }
+
+    const { page, pageSize, from, to } = parsePagination(pageRaw, limitRaw, 10, 100);
+    const { data, error, count } = await this.supabase.db
       .from('support_chat_sessions')
-      .select('id, title, created_at, updated_at')
+      .select('id, title, created_at, updated_at', { count: 'exact' })
       .eq('tenant_id', tenantId)
       .order('updated_at', { ascending: false })
-      .limit(50);
-    return data || [];
+      .range(from, to);
+
+    if (error) {
+      return { items: [], ...pageMeta(0, page, pageSize) };
+    }
+    return { items: data || [], ...pageMeta(count || 0, page, pageSize) };
   }
 
   /** Bir sohbet oturumunun mesajlarını döner */

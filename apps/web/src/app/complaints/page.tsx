@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Search, AlertTriangle, Bot, CheckCircle2, ChevronRight, PhoneCall, Settings, Clock, User, Hash, Phone, Instagram, MapPin, MessageSquare, StickyNote, Package, Banknote, ShoppingBag, Shield, Sparkles, Crown, CalendarClock } from 'lucide-react';
 import { WhatsAppIcon, ChannelIconType } from '@/components/channel-icons';
+import { Pagination } from '@/components/pagination';
+
+const PAGE_SIZE = 10;
 
 const SEVERITY_CONFIG: Record<string, { label: string; gradient: string }> = {
   LOW: { label: 'Düşük', gradient: 'from-emerald-400 to-teal-500' },
@@ -102,7 +105,11 @@ function ComplaintsContent() {
   const highlightId = searchParams.get('id');
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState({ all: 0, open: 0, high: 0, resolved: 0 });
   const [expanded, setExpanded] = useState<string | null>(null);
   const [tid, setTid] = useState('');
   const [highlighted, setHighlighted] = useState<string | null>(highlightId);
@@ -114,13 +121,27 @@ function ComplaintsContent() {
 
   useEffect(() => { import('@/lib/tenant').then(m => setTid(m.getTenantId())); }, []);
 
-  const load = () => {
+  const load = useCallback(async () => {
     if (!tid) return;
-    fetch(`/api/complaints/${tid}`)
-      .then(r => r.json())
-      .then(data => {
-        const arr = Array.isArray(data) ? data : (data?.success === false ? [] : []);
-        setComplaints(arr as Complaint[]);
+    try {
+      const params = new URLSearchParams();
+      params.set('paged', '1');
+      params.set('page', String(page));
+      params.set('limit', String(PAGE_SIZE));
+      params.set('tab', filterTab);
+      if (debouncedSearch) params.set('q', debouncedSearch);
+      const res = await fetch(`/api/complaints/${tid}?${params.toString()}`);
+      const data = await res.json();
+      if (data && Array.isArray(data.items)) {
+        const totalCount = Number(data.total) || 0;
+        const totalPages = Number(data.totalPages) || 0;
+        if (totalPages > 0 && page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
+        setComplaints(data.items as Complaint[]);
+        setTotal(totalCount);
+        if (data.counts) setCounts(data.counts);
         if (highlightId) {
           setExpanded(highlightId);
           setHighlighted(highlightId);
@@ -128,38 +149,24 @@ function ComplaintsContent() {
             document.getElementById(`complaint-${highlightId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }, 300);
         }
-      })
-      .catch(() => setComplaints([]));
-  };
-
-  useEffect(load, [tid, highlightId]);
-
-  const openComplaints = complaints.filter(c => c.status !== 'resolved');
-  const highPriority = complaints.filter(c => {
-    const s = String(c.severity || 'NORMAL').toUpperCase();
-    return (s === 'HIGH' || s === 'CRITICAL') && c.status !== 'resolved';
-  });
-  const resolved = complaints.filter(c => c.status === 'resolved');
-
-  const filtered = complaints.filter(c => {
-    if (search && !(c.description || '').toLowerCase().includes(search.toLowerCase()) && !(c.customer_name || '').toLowerCase().includes(search.toLowerCase())) return false;
-    if (filterTab === 'open' && c.status === 'resolved') return false;
-    if (filterTab === 'high') {
-      const s = String(c.severity || 'NORMAL').toUpperCase();
-      if ((s !== 'HIGH' && s !== 'CRITICAL') || c.status === 'resolved') return false;
+      }
+    } catch {
+      setComplaints([]);
+      setTotal(0);
     }
-    if (filterTab === 'resolved' && c.status !== 'resolved') return false;
-    return true;
-  });
+  }, [tid, page, filterTab, debouncedSearch, highlightId]);
 
-  const getCount = (tab: FilterTab) => {
-    switch (tab) {
-      case 'all': return complaints.length;
-      case 'open': return openComplaints.length;
-      case 'high': return highPriority.length;
-      case 'resolved': return resolved.length;
-    }
-  };
+  useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => { setPage(1); }, [filterTab, debouncedSearch]);
+
+  const filtered = complaints;
+  const getCount = (tab: FilterTab) => counts[tab] ?? 0;
 
   const openResolveModal = (c: Complaint) => {
     setResolveTarget(c);
@@ -187,6 +194,7 @@ function ComplaintsContent() {
       };
       if (data.success) {
         setComplaints(prev => prev.map(c => c.id === resolveTarget.id ? { ...c, status: 'resolved' } : c));
+        void load();
         if (data.messageSkipped) {
           setResolveMsg('Talep çözüldü.');
           setTimeout(() => { setResolveTarget(null); setExpanded(null); }, 1200);
@@ -219,16 +227,16 @@ function ComplaintsContent() {
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Müşteri talep ve istekleri</p>
         </div>
-        <span className="px-3 py-1 bg-indigo-50 dark:bg-indigo-900/20 rounded-full text-xs font-semibold text-indigo-600 dark:text-indigo-400">{complaints.length} kayıt</span>
+        <span className="px-3 py-1 bg-indigo-50 dark:bg-indigo-900/20 rounded-full text-xs font-semibold text-indigo-600 dark:text-indigo-400">{total} kayıt</span>
       </div>
 
       {/* KPI Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: 'Toplam Talep', value: complaints.length, icon: AlertTriangle, gradient: 'from-blue-500 to-cyan-600' },
-          { label: 'Müdahale Gerekli', value: openComplaints.length, icon: AlertTriangle, gradient: 'from-amber-500 to-orange-600' },
-          { label: 'Yüksek / Kritik', value: highPriority.length, icon: AlertTriangle, gradient: 'from-red-500 to-rose-600' },
-          { label: 'Çözülenler', value: resolved.length, icon: CheckCircle2, gradient: 'from-emerald-500 to-green-600' },
+          { label: 'Toplam Talep', value: counts.all, icon: AlertTriangle, gradient: 'from-blue-500 to-cyan-600' },
+          { label: 'Müdahale Gerekli', value: counts.open, icon: AlertTriangle, gradient: 'from-amber-500 to-orange-600' },
+          { label: 'Yüksek / Kritik', value: counts.high, icon: AlertTriangle, gradient: 'from-red-500 to-rose-600' },
+          { label: 'Çözülenler', value: counts.resolved, icon: CheckCircle2, gradient: 'from-emerald-500 to-green-600' },
         ].map((kpi) => (
           <div key={kpi.label} className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 hover:shadow-md transition-all">
             <div className="flex items-center gap-3">
@@ -258,7 +266,7 @@ function ComplaintsContent() {
             const count = getCount(tab.key);
             const TabIcon = tab.icon;
             return (
-              <button key={tab.key} onClick={() => setFilterTab(tab.key)}
+              <button key={tab.key} onClick={() => { setFilterTab(tab.key); setPage(1); }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   active ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                 }`}>
@@ -431,6 +439,8 @@ function ComplaintsContent() {
           );
         })}
       </div>
+
+      <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
 
       {/* Resolve Modal */}
       {resolveTarget && (() => {

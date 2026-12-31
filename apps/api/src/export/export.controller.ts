@@ -31,28 +31,50 @@ export class ExportController {
 
   @Roles('owner', 'manager')
   @Get('comprehensive/:tenantId')
-  async comprehensive(@Param('tenantId') tenantId: string, @Res() res: Response) {
+  async comprehensive(
+    @Param('tenantId') tenantId: string,
+    @Res() res: Response,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     try {
-    const { data: orders } = await this.supabase.db
-      .from('orders')
-      .select('id, order_number, total_price, status, channel, created_at, notes, customer:customer_id(name, phone, city, address)')
-      .eq('tenant_id', tenantId)
-      .order('created_at', { ascending: false })
-      .limit(1000);
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(String(from || '')) ? String(from) : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(String(to || '')) ? String(to) : '';
+    const orders: any[] = [];
+    const orderChunk = 1000;
+    for (let offset = 0; offset < 200000; offset += orderChunk) {
+      let orderQuery = this.supabase.db
+        .from('orders')
+        .select('id, order_number, total_price, status, channel, created_at, notes, customer:customer_id(name, phone, city, address)')
+        .eq('tenant_id', tenantId);
+      if (fromDate) orderQuery = orderQuery.gte('created_at', `${fromDate}T00:00:00.000Z`);
+      if (toDate) orderQuery = orderQuery.lte('created_at', `${toDate}T23:59:59.999Z`);
+      const { data: batch, error } = await orderQuery
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(offset, offset + orderChunk - 1);
+      if (error) throw new Error(error.message);
+      const rowsBatch = (batch || []) as any[];
+      orders.push(...rowsBatch);
+      if (rowsBatch.length < orderChunk) break;
+    }
 
     const rows: Record<string, unknown>[] = [];
 
-    // Bulk fetch all order items at once
-    let itemsMap: Record<string, string> = {};
+    const itemsMap: Record<string, string> = {};
     try {
-      const { data: allItems } = await this.supabase.db
-        .from('order_items')
-        .select('order_id, product_name, quantity, unit')
-        .in('order_id', (orders || []).map((o: Record<string, unknown>) => o.id));
-      for (const item of allItems || []) {
-        const oid = String((item as any).order_id);
-        const text = `${(item as any).quantity} ${(item as any).unit} ${(item as any).product_name}`;
-        itemsMap[oid] = itemsMap[oid] ? itemsMap[oid] + ', ' + text : text;
+      const orderIds = orders.map((o) => String(o.id));
+      for (let start = 0; start < orderIds.length; start += 200) {
+        const idsChunk = orderIds.slice(start, start + 200);
+        const { data: allItems } = await this.supabase.db
+          .from('order_items')
+          .select('order_id, product_name, quantity, unit')
+          .in('order_id', idsChunk);
+        for (const item of allItems || []) {
+          const oid = String((item as any).order_id);
+          const text = `${(item as any).quantity} ${(item as any).unit} ${(item as any).product_name}`;
+          itemsMap[oid] = itemsMap[oid] ? itemsMap[oid] + ', ' + text : text;
+        }
       }
     } catch {}
 

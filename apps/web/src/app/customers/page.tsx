@@ -7,7 +7,10 @@ import { useSearchParams } from 'next/navigation';
 import { CustomerDetail } from '@/components/customer-detail';
 import { Upload, FileSpreadsheet, Download, X, MapPin, PhoneCall, Instagram, MessageSquare, Globe, UserPlus, Users } from 'lucide-react';
 import { WhatsAppIcon, ChannelIconType } from '@/components/channel-icons';
+import { Pagination } from '@/components/pagination';
 import * as XLSX from 'xlsx';
+
+const PAGE_SIZE = 10;
 
 export default function CustomersPage() {
   return (
@@ -24,6 +27,9 @@ function CustomersContent() {
   const [orders, setOrders] = useState<Record<string, unknown>[]>([]);
   const [complaints, setComplaints] = useState<Record<string, unknown>[]>([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalCustomers, setTotalCustomers] = useState(0);
   const [allTimeline, setAllTimeline] = useState<Record<string, unknown>[]>([]);
   const tid = getTenantId();
   const searchParams = useSearchParams();
@@ -42,24 +48,69 @@ function CustomersContent() {
   const IMPORT_FIELDS: Record<string, string> = { name: 'Ad Soyad', phone: 'Telefon', city: 'Şehir', address: 'Adres', company_name: 'Şirket', birth_date: 'Doğum Tarihi', identity_number: 'TC / Vergi No' };
   const [nameKey, phoneKey, cityKey, addressKey, companyKey, birthdateKey, identityKey] = Object.keys(IMPORT_FIELDS);
 
-  const load = useCallback(async () => {
-    Promise.all([
-      fetch(`/api/customers/${tid}`).then(r => r.json()),
-      fetch(`/api/timeline/recent/${tid}?limit=200`).then(r => r.json()),
-    ]).then(([cust, tl]) => {
-      setCustomers(Array.isArray(cust) ? cust : []);
+  const loadCustomers = useCallback(async () => {
+    if (!tid) return;
+    try {
+      const params = new URLSearchParams();
+      params.set('paged', '1');
+      params.set('page', String(page));
+      params.set('limit', String(PAGE_SIZE));
+      if (debouncedSearch) params.set('q', debouncedSearch);
+      const res = await fetch(`/api/customers/${tid}?${params.toString()}`);
+      const data = await res.json();
+      if (data && Array.isArray(data.items)) {
+        const total = Number(data.total) || 0;
+        const totalPages = Number(data.totalPages) || 0;
+        if (totalPages > 0 && page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
+        setCustomers(data.items);
+        setTotalCustomers(total);
+      } else if (Array.isArray(data)) {
+        setCustomers(data);
+        setTotalCustomers(data.length);
+      }
+    } catch { /* yoksay */ }
+  }, [tid, page, debouncedSearch]);
+
+  useEffect(() => { void loadCustomers(); }, [loadCustomers]);
+
+  useEffect(() => {
+    if (!tid) return;
+    fetch(`/api/timeline/recent/${tid}?limit=200`).then(r => r.json()).then(tl => {
       setAllTimeline(Array.isArray(tl) ? tl : []);
     }).catch(() => {});
-  }, []);
+  }, [tid]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => { setPage(1); }, [debouncedSearch]);
 
   // ?phone=X parametresiyle gelindiğinde ilgili müşteriyi otomatik seç
   useEffect(() => {
-    if (!phoneParam || !customers.length) return;
-    const target = customers.find((c) => String((c as any).phone || '').replace(/\D/g, '') === String(phoneParam).replace(/\D/g, ''));
-    if (target) selectCustomer(target);
-  }, [phoneParam, customers]);
+    if (!phoneParam || !tid) return;
+    let alive = true;
+    const digits = String(phoneParam).replace(/\D/g, '');
+    const params = new URLSearchParams();
+    params.set('paged', '1');
+    params.set('page', '1');
+    params.set('limit', String(PAGE_SIZE));
+    params.set('q', digits || String(phoneParam));
+    fetch(`/api/customers/${tid}?${params.toString()}`)
+      .then(r => r.json())
+      .then(data => {
+        if (!alive) return;
+        const items = Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []);
+        const target = items.find((c: Record<string, unknown>) => String(c.phone || '').replace(/\D/g, '') === digits) || items[0];
+        if (target) void selectCustomer(target);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [phoneParam, tid]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -120,7 +171,10 @@ function CustomersContent() {
       });
       const json = await res.json();
       setImportResult(json);
-      if (json.imported > 0) load();
+      if (json.imported > 0) {
+        if (page === 1) void loadCustomers();
+        else setPage(1);
+      }
     } catch { setImportResult({ imported: 0, skipped: 0, errors: ['Sunucu hatası'] }); }
     setImporting(false);
   };
@@ -139,7 +193,8 @@ function CustomersContent() {
     });
     setShowAddCustomer(false);
     setCustomerForm({ name: '', phone: '', city: '', address: '', company: '', tax_office: '', identity: '', birthday: '', notes: '' });
-    load();
+    if (page === 1) void loadCustomers();
+    else setPage(1);
   };
 
   // Deduplicate by phone: group customers with same phone, merge data
@@ -203,10 +258,7 @@ function CustomersContent() {
     setComplaints(comps);
   };
 
-  const filtered = deduped.filter((c) => {
-    const q = search.toLowerCase();
-    return (c.name as string || '').toLowerCase().includes(q) || (c.phone as string || '').includes(q);
-  });
+  const filtered = deduped;
 
   return (
     <div className="p-4 flex gap-4 h-[calc(100vh-2rem)]">
@@ -218,7 +270,7 @@ function CustomersContent() {
             </div>
             <h1 className="text-xl font-bold text-gray-900 dark:text-white">Müşteriler</h1>
           </div>
-          <div className="text-xs text-gray-400">{filtered.length} müşteri</div>
+          <div className="text-xs text-gray-400">{totalCustomers} müşteri</div>
         </div>
         <div className="flex items-center gap-2">
           <input placeholder="İsim/telefon ara..." value={search} onChange={(e) => setSearch(e.target.value)}
@@ -269,6 +321,7 @@ function CustomersContent() {
           );
         })}
         </div>
+        <Pagination compact page={page} pageSize={PAGE_SIZE} total={totalCustomers} onPageChange={setPage} />
       </div>
 
       <div className="w-2/3 overflow-y-auto">

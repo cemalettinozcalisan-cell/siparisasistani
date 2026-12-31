@@ -1,9 +1,10 @@
-import { Controller, Post, Get, Patch, Body, Param, Logger } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, Param, Query, Logger } from '@nestjs/common';
 import { ComplaintProcessorService, AiComplaintInput } from './complaint-processor.service';
 import { SupabaseService } from '../common/supabase.client';
 import { TimelineService } from '../timeline/timeline.service';
 import { OutboundService } from '../messages/outbound.service';
 import { cleanOptionalText } from '../common/optional-text';
+import { parsePagination, pageMeta } from '../common/pagination';
 
 @Controller('complaints')
 export class ComplaintProcessorController {
@@ -23,7 +24,17 @@ export class ComplaintProcessorController {
 
   /** "Talep & İstek" listesi — complaints tablosundan, müşteri bilgisiyle zenginleştirilmiş */
   @Get(':tenantId')
-  async list(@Param('tenantId') tenantId: string) {
+  async list(
+    @Param('tenantId') tenantId: string,
+    @Query('paged') paged?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('tab') tab?: string,
+    @Query('q') q?: string,
+  ) {
+    if (paged === '1' || paged === 'true') {
+      return this.listPaged(tenantId, page, limit, tab, q);
+    }
     const { data, error } = await this.supabase.db
       .from('complaints')
       .select('*')
@@ -115,6 +126,133 @@ export class ComplaintProcessorController {
         updated_at: r.updated_at,
       };
     });
+  }
+
+  private async listPaged(tenantId: string, pageRaw?: string, limitRaw?: string, tab?: string, q?: string) {
+    const { page, pageSize, from, to } = parsePagination(pageRaw, limitRaw, 10, 100);
+    const activeTab = ['all', 'open', 'high', 'resolved'].includes(String(tab || '')) ? String(tab) : 'all';
+
+    let query = this.supabase.db
+      .from('complaints')
+      .select('*', { count: 'exact' })
+      .eq('tenant_id', tenantId);
+
+    if (activeTab === 'open') {
+      query = query.neq('status', 'resolved');
+    } else if (activeTab === 'high') {
+      query = query.neq('status', 'resolved').in('severity', ['high', 'critical', 'HIGH', 'CRITICAL']);
+    } else if (activeTab === 'resolved') {
+      query = query.eq('status', 'resolved');
+    }
+
+    const safeQ = String(q || '').replace(/[,()]/g, ' ').trim();
+    if (safeQ) {
+      query = query.or(`description.ilike.%${safeQ}%,customer_name.ilike.%${safeQ}%`);
+    }
+
+    const [listResult, statsResult] = await Promise.all([
+      query.order('created_at', { ascending: false }).range(from, to),
+      this.supabase.db
+        .from('complaints')
+        .select('id, status, severity')
+        .eq('tenant_id', tenantId),
+    ]);
+
+    const statsRows = (statsResult.data || []) as Record<string, unknown>[];
+    const counts = { all: statsRows.length, open: 0, high: 0, resolved: 0 };
+    statsRows.forEach((row) => {
+      if (String(row.status || '') === 'resolved') {
+        counts.resolved += 1;
+      } else {
+        counts.open += 1;
+        const severity = String(row.severity || '').toLowerCase();
+        if (severity === 'high' || severity === 'critical') counts.high += 1;
+      }
+    });
+
+    if (listResult.error) {
+      this.logger.error(`Paged complaint list failed: ${listResult.error.message}`);
+      return { items: [], ...pageMeta(0, page, pageSize), counts };
+    }
+
+    const rows = (listResult.data || []) as Record<string, any>[];
+    const phones = [...new Set(rows.map((r) => String(r.customer_phone || '').trim()).filter(Boolean))];
+    const customerIndex: Record<string, Record<string, unknown>> = {};
+    if (phones.length) {
+      const { data: custRows } = await this.supabase.db
+        .from('customers')
+        .select('phone, id, name, address, city')
+        .in('phone', phones);
+      for (const row of custRows || []) {
+        customerIndex[String((row as any).phone)] = row as Record<string, unknown>;
+      }
+    }
+
+    const customerIds = [...new Set(Object.values(customerIndex).map((c) => String((c as any).id || '')).filter(Boolean))];
+    const orderAgg: Record<string, { count: number; total: number; lastAt: number }> = {};
+    if (customerIds.length) {
+      const { data: orderRows } = await this.supabase.db
+        .from('orders')
+        .select('customer_id, total_price, created_at')
+        .in('customer_id', customerIds)
+        .order('created_at', { ascending: false });
+      for (const o of orderRows || []) {
+        const cid = String((o as any).customer_id);
+        if (!orderAgg[cid]) orderAgg[cid] = { count: 0, total: 0, lastAt: 0 };
+        orderAgg[cid].count += 1;
+        orderAgg[cid].total += Number((o as any).total_price || 0);
+        if (!orderAgg[cid].lastAt) orderAgg[cid].lastAt = new Date((o as any).created_at).getTime() || 0;
+      }
+    }
+
+    const analyze = (phone: string) => {
+      const cust = customerIndex[phone] || {};
+      const agg = orderAgg[String((cust as any).id || '')];
+      const orderCount = agg?.count || 0;
+      const totalSpent = agg?.total || 0;
+      const avgBasket = orderCount > 0 ? Math.round(totalSpent / orderCount) : 0;
+      const lastOrderDays = agg?.lastAt
+        ? Math.floor((Date.now() - agg.lastAt) / (1000 * 60 * 60 * 24))
+        : null;
+
+      let segment = 'Yeni';
+      if (totalSpent >= 50000) segment = 'VIP';
+      else if (orderCount >= 10) segment = 'Sadık';
+      else if (orderCount <= 1) segment = 'Yeni';
+      else segment = 'Aktif';
+
+      let risk = 'Düşük';
+      if (lastOrderDays == null) risk = 'Bilinmiyor';
+      else if (lastOrderDays > 180) risk = 'Yüksek';
+      else if (lastOrderDays > 90) risk = 'Orta';
+
+      return { order_count: orderCount, total_spent: totalSpent, avg_basket: avgBasket, last_order_days: lastOrderDays, segment, risk };
+    };
+
+    const items = rows.map((r) => {
+      const phone = String(r.customer_phone || '').trim();
+      const cust = customerIndex[phone] || {};
+      const analysis = analyze(phone);
+      return {
+        id: r.id,
+        ticket_number: r.ticket_number || '',
+        channel: r.channel || 'phone',
+        category: r.category || 'general',
+        status: r.status || 'open',
+        severity: String(r.severity || 'medium').toUpperCase(),
+        description: r.description || '',
+        session_id: r.session_id || null,
+        customer_name: r.customer_name || String(cust.name || ''),
+        customer_phone: r.customer_phone || '',
+        customer_address: String(cust.address || ''),
+        customer_city: String(cust.city || ''),
+        customer_analysis: analysis,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+      };
+    });
+
+    return { items, ...pageMeta(listResult.count || 0, page, pageSize), counts };
   }
 
   /**
