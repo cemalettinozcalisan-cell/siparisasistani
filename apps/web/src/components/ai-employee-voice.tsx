@@ -186,8 +186,8 @@ export function AiEmployeeVoice() {
             <span className={`absolute inline-flex h-full w-full rounded-full bg-current opacity-70 ${checking ? 'animate-ping' : ''}`} />
             <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-current" />
           </span>
-          <span className="hidden lg:inline">Sesli bildirim: {statusText}</span>
-          <span className="hidden sm:inline lg:hidden">{statusText}</span>
+          <span className="hidden xl:inline">Sesli bildirim: {statusText}</span>
+          <span className="hidden lg:inline xl:hidden">{statusText}</span>
           {pending > 0 && <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-white tabular-nums">{pending}</span>}
         </button>
       </div>

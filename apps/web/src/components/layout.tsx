@@ -368,7 +368,7 @@ function LayoutInner({ children }: { children: React.ReactNode }) {
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
       <main className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-700 px-4 lg:px-6 py-3">
-          <div className="flex items-center gap-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:gap-4">
+          <div className="flex items-center gap-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_max-content] lg:gap-4">
             <div className="flex min-w-0 flex-1 items-center gap-2 lg:flex-none">
               <button onClick={() => setMobileOpen(true)} className="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500">
                 <Menu className="w-5 h-5" />
@@ -389,7 +389,7 @@ function LayoutInner({ children }: { children: React.ReactNode }) {
                   <span className="font-bold text-white tabular-nums">{remaining} / {orderLimit}</span>
                 </div>
               )}
-              <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500 shadow-md shadow-emerald-500/25">
+              <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500 shadow-md shadow-emerald-500/25">
                 <span className="relative flex h-2 w-2">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-white"></span>
