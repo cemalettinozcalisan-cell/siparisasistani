@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { useState, useEffect } from 'react';
 import { ThemeProvider, useTheme } from 'next-themes';
 import { NotificationBell } from '@/components/notification-bell';
+import { AiEmployeeVoice } from '@/components/ai-employee-voice';
 import { CommandPalette } from '@/components/command-palette';
 import { TenantSwitcher } from '@/components/tenant-switcher';
 import { PrinterSoundToggle, usePrinterSound } from '@/components/printer-sound';
@@ -367,12 +368,17 @@ function LayoutInner({ children }: { children: React.ReactNode }) {
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
       <main className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-700 px-4 lg:px-6 py-3">
-          <div className="flex items-center justify-between gap-2 lg:gap-4">
-            <button onClick={() => setMobileOpen(true)} className="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500">
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="flex-1 max-w-md"><GlobalSearch /></div>
-            <div className="flex items-center gap-1 lg:gap-2">
+          <div className="flex items-center gap-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:gap-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2 lg:flex-none">
+              <button onClick={() => setMobileOpen(true)} className="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500">
+                <Menu className="w-5 h-5" />
+              </button>
+              <div className="flex-1 min-w-0 max-w-md"><GlobalSearch /></div>
+            </div>
+            <div className="min-w-0">
+              <AiEmployeeVoice />
+            </div>
+            <div className="flex shrink-0 items-center justify-end gap-1 lg:gap-2">
               <TenantSwitcher />
               <ThemeToggle />
               <NotificationBell />

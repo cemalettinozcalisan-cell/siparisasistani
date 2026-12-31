@@ -889,10 +889,6 @@ export default function SettingsPage() {
           <Toggle enabled={settings.web_notifications_enabled !== false} onChange={(v) => saveAndKeep('web_notifications_enabled', v)} />
         </Row>
 
-        <Row label="Görüşme Özeti SMS" desc="Telefon görüşmesi bittiğinde özeti esnafa SMS olarak gönder">
-          <Toggle enabled={settings.call_summary_sms_enabled !== false} onChange={(v) => saveAndKeep('call_summary_sms_enabled', v)} />
-        </Row>
-
         <div className="space-y-1">
           <label className="text-xs text-gray-500 dark:text-slate-400">Ödeme Hatırlatma Süresi (dk)</label>
           <div className="flex items-center gap-2">

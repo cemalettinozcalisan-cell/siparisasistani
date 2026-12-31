@@ -161,30 +161,34 @@ export function AiEmployeeVoice() {
   return (
     <>
       {hint && (
-        <div className="fixed bottom-20 left-4 lg:left-60 z-50 max-w-xs bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800 rounded-xl p-3 shadow-lg text-xs text-indigo-800 dark:text-indigo-200">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800 rounded-xl p-3 shadow-lg text-xs text-indigo-800 dark:text-indigo-200">
           Sesli bildirimler için tarayıcının sese izin vermesi gerekiyor. Lütfen sayfada bir yere tıklayın — yeni bildirimler otomatik okunacaktır.
           <button onClick={() => setHint(false)} className="ml-2 font-bold hover:underline">Kapat</button>
         </div>
       )}
-      <div className="fixed bottom-4 left-4 lg:left-60 z-40">
+      <div className="flex min-w-0 justify-center">
         <button
           onClick={checkNow}
           disabled={enabled !== true || checking}
-          title="Bekleyen sesli bildirimleri kontrol et"
-          className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-semibold shadow-md transition-all ${
+          title={`Sesli bildirim: ${statusText}. Bekleyen sesli bildirimleri kontrol et.`}
+          aria-label={`Sesli bildirim: ${statusText}`}
+          className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[10px] font-semibold shadow-md transition-all sm:px-3 ${
             enabled === false
               ? 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
               : pending > 0
-                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                ? 'bg-amber-500 text-white border-amber-500 shadow-amber-500/25 hover:bg-amber-600 dark:bg-amber-500 dark:text-white dark:border-amber-500'
+                : enabled === true
+                  ? 'bg-[#25D366] text-white border-[#25D366] shadow-emerald-500/25 hover:bg-[#20BD5A]'
+                  : 'bg-slate-100 text-slate-600 border-slate-200 shadow-sm dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
           }`}
         >
-          <span className="relative flex h-1.5 w-1.5">
-            <span className={`absolute inline-flex h-full w-full rounded-full opacity-70 ${checking ? 'animate-ping bg-current' : 'bg-current'}`} />
+          <span className="relative flex h-1.5 w-1.5 shrink-0">
+            <span className={`absolute inline-flex h-full w-full rounded-full bg-current opacity-70 ${checking ? 'animate-ping' : ''}`} />
             <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-current" />
           </span>
-          <span>Sesli bildirim: {statusText}</span>
-          {pending > 0 && <span className="rounded-full bg-current/15 px-1.5 py-0.5">{pending}</span>}
+          <span className="hidden lg:inline">Sesli bildirim: {statusText}</span>
+          <span className="hidden sm:inline lg:hidden">{statusText}</span>
+          {pending > 0 && <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-white tabular-nums">{pending}</span>}
         </button>
       </div>
     </>
