@@ -27,11 +27,9 @@ export class ProductsController {
     return [
       { id: 'prod-001', product_name: 'Dana Parmak Sucuk', category: 'Sucuk', price: 890, unit: 'KG', sale_types: ['KG', 'SAP'], variable_weight: true, avg_weight_gr: 250, active: true },
       { id: 'prod-002', product_name: 'Pastırma', category: 'Sucuk', price: 1200, unit: 'KG', sale_types: ['KG'], variable_weight: false, active: true },
-      { id: 'prod-003', product_name: 'Kaymak', category: 'Süt Ürünleri', price: 450, unit: 'KG', sale_types: ['KG'], variable_weight: true, avg_weight_gr: 500, active: true },
       { id: 'prod-004', product_name: 'Haşhaş Ezmesi', category: 'Ezme', price: 300, unit: 'KG', sale_types: ['KG'], variable_weight: false, active: true },
       { id: 'prod-005', product_name: 'Dana Kangal Sucuk', category: 'Sucuk', price: 750, unit: 'KG', sale_types: ['KG'], variable_weight: true, avg_weight_gr: 300, active: true },
       { id: 'prod-006', product_name: 'Acılı Parmak Sucuk', category: 'Sucuk', price: 920, unit: 'KG', sale_types: ['KG', 'SAP'], variable_weight: true, avg_weight_gr: 250, active: true },
-      { id: 'prod-007', product_name: 'Tulum Peyniri', category: 'Peynir', price: 500, unit: 'KG', sale_types: ['KG'], variable_weight: true, avg_weight_gr: 800, active: true },
     ];
   }
 
@@ -143,16 +141,21 @@ export class ProductsController {
 
   @Delete(':tenantId/:id')
   async remove(@Param('tenantId') tenantId: string, @Param('id') id: string) {
-    // Get product name before soft-deleting
+    // Get product name before deleting
     const { data: product } = await this.supabase.db
       .from('products')
       .select('product_name')
+      .eq('tenant_id', tenantId)
       .eq('id', id)
-      .single();
+      .maybeSingle();
+
+    if (!product) {
+      return { success: true };
+    }
 
     const { error } = await this.supabase.db
       .from('products')
-      .update({ deleted_at: new Date().toISOString() })
+      .delete()
       .eq('tenant_id', tenantId)
       .eq('id', id);
     if (error) throw new Error(error.message);
