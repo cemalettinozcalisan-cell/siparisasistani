@@ -1,11 +1,193 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.client';
+import { parsePagination, pageMeta } from '../common/pagination';
 
 @Injectable()
 export class ConversationsService {
   private readonly logger = new Logger(ConversationsService.name);
 
   constructor(private readonly supabase: SupabaseService) {}
+
+  async getConversationsPaged(params: {
+    tenantId: string;
+    pageRaw?: string;
+    limitRaw?: string;
+    channel?: string;
+    q?: string;
+    sessionId?: string;
+  }) {
+    const { tenantId, pageRaw, limitRaw, channel, q, sessionId } = params;
+    const pageSize = Math.min(Math.max(parseInt(String(limitRaw || '10'), 10) || 10, 1), 100);
+    let effectivePageRaw = pageRaw;
+
+    if (sessionId) {
+      const { data: target } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('id, created_at')
+        .eq('tenant_id', tenantId)
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (!target) return { items: [], ...pageMeta(0, 1, pageSize) };
+      const { count: newer } = await this.supabase.db
+        .from('conversation_sessions')
+        .select('id', { count: 'exact', head: true })
+        .eq('tenant_id', tenantId)
+        .gt('created_at', (target as Record<string, unknown>).created_at);
+      effectivePageRaw = String(Math.floor((newer || 0) / pageSize) + 1);
+    }
+
+    const { page, pageSize: resolvedPageSize, from, to } = parsePagination(effectivePageRaw, limitRaw, 10, 100);
+    const dbChannel = channel === 'voice' ? 'phone' : String(channel || '').toLowerCase();
+    const safeQ = String(q || '').replace(/[,()]/g, ' ').trim();
+
+    let matchingOrderIds: string[] = [];
+    if (safeQ) {
+      const { data: orderMatches } = await this.supabase.db
+        .from('orders')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .or(`order_number.ilike.%${safeQ}%,customer_name.ilike.%${safeQ}%`)
+        .limit(500);
+      matchingOrderIds = (orderMatches || []).map((order: Record<string, unknown>) => String(order.id || '')).filter(Boolean);
+    }
+
+    let query = this.supabase.db
+      .from('conversation_sessions')
+      .select(
+        'id, channel, phone, status, call_status, session_label, session_data, order_id, created_at, ended_at, call_duration, ai_model',
+        { count: 'exact' },
+      )
+      .eq('tenant_id', tenantId);
+
+    if (dbChannel && ['phone', 'whatsapp', 'instagram', 'sms'].includes(dbChannel)) {
+      query = query.eq('channel', dbChannel);
+    }
+
+    if (safeQ) {
+      const parts = [
+        `phone.ilike.%${safeQ}%`,
+        `session_label.ilike.%${safeQ}%`,
+        `session_data->>customer_name.ilike.%${safeQ}%`,
+        `session_data->>shortSummary.ilike.%${safeQ}%`,
+      ];
+      if (matchingOrderIds.length) parts.push(`order_id.in.(${matchingOrderIds.join(',')})`);
+      query = query.or(parts.join(','));
+    }
+
+    const { data, error, count } = await query
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      this.logger.warn(`Paged conversations query failed: ${error.message}`);
+      return { items: [], ...pageMeta(0, page, resolvedPageSize) };
+    }
+
+    const rows = (data || []) as Record<string, any>[];
+    const sessionIds = rows.map((row) => String(row.id || '')).filter(Boolean);
+    const orderIds = Array.from(new Set(rows.map((row) => String(row.order_id || '')).filter(Boolean)));
+
+    const [recordingsResult, ordersResult, activityResult] = await Promise.all([
+      sessionIds.length
+        ? this.supabase.db
+          .from('call_recordings')
+          .select('id, session_id, phone, direction, recording_url, duration_seconds, created_at')
+          .eq('tenant_id', tenantId)
+          .in('session_id', sessionIds)
+          .order('created_at', { ascending: false })
+        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      orderIds.length
+        ? this.supabase.db
+          .from('orders')
+          .select('id, order_number, total_price, customer_name')
+          .eq('tenant_id', tenantId)
+          .in('id', orderIds)
+        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      orderIds.length
+        ? this.supabase.db
+          .from('activity_logs')
+          .select('entity_id, event_type, description, metadata, created_at')
+          .eq('tenant_id', tenantId)
+          .eq('event_type', 'ORDER_CREATED')
+          .in('entity_id', orderIds)
+          .order('created_at', { ascending: false })
+        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    ]);
+
+    const recordingsBySession = new Map<string, Record<string, unknown>>();
+    for (const recording of (recordingsResult.data || []) as Record<string, unknown>[]) {
+      const sid = String(recording.session_id || '');
+      if (sid && !recordingsBySession.has(sid)) recordingsBySession.set(sid, recording);
+    }
+    const ordersById = new Map<string, Record<string, unknown>>();
+    for (const order of (ordersResult.data || []) as Record<string, unknown>[]) {
+      ordersById.set(String(order.id || ''), order);
+    }
+    const activityByOrder = new Map<string, Record<string, unknown>>();
+    for (const activity of (activityResult.data || []) as Record<string, unknown>[]) {
+      const oid = String(activity.entity_id || '');
+      if (oid && !activityByOrder.has(oid)) activityByOrder.set(oid, activity);
+    }
+
+    const channelTypeMap: Record<string, string> = {
+      phone: 'VOICE', sms: 'SMS', whatsapp: 'WHATSAPP', instagram: 'INSTAGRAM',
+    };
+
+    const items = rows.map((session) => {
+      const sessionChannel = String(session.channel || 'phone');
+      const orderId = String(session.order_id || '');
+      const orderRow = orderId ? ordersById.get(orderId) : undefined;
+      const activityOrder = orderId ? activityByOrder.get(orderId) : undefined;
+      const recording = recordingsBySession.get(String(session.id || ''));
+
+      let normalizedSummary: unknown = null;
+      try {
+        const parsed = typeof session.session_data === 'string'
+          ? JSON.parse(session.session_data)
+          : session.session_data;
+        if (parsed && typeof parsed === 'object') {
+          const summaryObj = { ...(parsed as Record<string, unknown>) };
+          delete summaryObj.metrics;
+          if (!summaryObj.customer_name) {
+            const fallbackName = String(summaryObj.customerName || orderRow?.customer_name || '').trim();
+            if (fallbackName) summaryObj.customer_name = fallbackName;
+          }
+          normalizedSummary = summaryObj;
+        }
+      } catch { /* özet parse edilemezse boş kalır */ }
+
+      const hasOrder = !!session.order_id;
+      return {
+        id: session.id,
+        type:
+          sessionChannel === 'phone' ? 'call'
+            : sessionChannel === 'whatsapp' ? 'whatsapp'
+              : sessionChannel === 'instagram' ? 'instagram'
+                : 'sms',
+        channel: channelTypeMap[sessionChannel] || 'VOICE',
+        phone: session.phone,
+        sessionLabel: session.session_label,
+        status: session.call_status || session.status,
+        duration: session.call_duration || recording?.duration_seconds || null,
+        recordingUrl: recording?.recording_url || null,
+        aiModel: session.ai_model,
+        hasOrder,
+        orderNumber: orderRow?.order_number || null,
+        orderTotal: orderRow?.total_price || null,
+        orderInfo: orderRow ? {
+          description: (activityOrder?.description as string) || '',
+          orderNumber: orderRow.order_number,
+          total: orderRow.total_price,
+          metadata: activityOrder?.metadata,
+        } : null,
+        summary: normalizedSummary,
+        createdAt: session.created_at,
+        endedAt: session.ended_at,
+      };
+    });
+
+    return { items, ...pageMeta(count || 0, page, resolvedPageSize) };
+  }
 
   async getConversations(tenantId: string, limit = 50) {
     try {

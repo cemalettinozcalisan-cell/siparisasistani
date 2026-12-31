@@ -5,6 +5,9 @@ import { Phone, PhoneCall, Clock, Search, ChevronDown, ChevronUp, Play, Pause, U
 import { WhatsAppIcon } from '@/components/channel-icons';
 import { useSearchParams } from 'next/navigation';
 import { getTenantId } from '@/lib/tenant';
+import { Pagination } from '@/components/pagination';
+
+const PAGE_SIZE = 10;
 
 function authHeaders(): Record<string, string> {
   try {
@@ -316,63 +319,122 @@ export default function CallsPage() {
 
 function CallsContent() {
   const searchParams = useSearchParams();
+  const initialSearch = searchParams.get('search') ?? '';
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [search, setSearch] = useState(searchParams.get('search') ?? '');
+  const [search, setSearch] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [filter, setFilter] = useState<string>('all');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedChannel, setExpandedChannel] = useState<string>('');
   const [detail, setDetail] = useState<CallDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [tid, setTid] = useState('');
   const [activeTab, setActiveTab] = useState<'list' | 'transcript'>('list');
+  const [reloadTick, setReloadTick] = useState(0);
   const sessionParam = searchParams.get('session');
+  const focusSessionRef = useRef<string | null>(null);
 
   useEffect(() => { setTid(getTenantId()); }, []);
 
-  const load = useCallback(async () => {
-    if (!tid) return;
-    try {
-      const res = await fetch(`/api/conversations/${tid}?limit=50`, { headers: authHeaders() });
-      const data = await res.json();
-      setConversations(Array.isArray(data) ? data : []);
-    } catch (e) { console.error(e); }
-  }, [tid]);
-
-  useEffect(() => {
-    load();
-    const onRefresh = () => { void load(); };
-    window.addEventListener('data-refresh', onRefresh);
-    // Tarayıcı-bağımsız yedek: SSE çalışmasa bile en geç 12 sn'de güncellenir
-    const iv = setInterval(() => { void load(); }, 30000);
-    return () => { window.removeEventListener('data-refresh', onRefresh); clearInterval(iv); };
-  }, [load]);
-
-  // ?session=X parametresiyle gelindiğinde ilgili görüşmeyi otomatik aç
-  // Filtreyi 'all' yap — görüşme kanal filtresiyle elenmesin
-  useEffect(() => {
-    if (!sessionParam) return;
-    setFilter('all');
-    if (!conversations.length || expandedId) return;
-    const target = conversations.find(c => c.id === sessionParam);
-    if (target) {
-      setExpandedId(target.id);
-      setExpandedChannel(target.channel);
-      setActiveTab('list');
-      fetchDetail(target.id);
-      setTimeout(() => {
-        document.getElementById(`conv-${target.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 300);
-    }
-  }, [sessionParam, conversations, expandedId]);
-
-  const fetchDetail = async (sessionId: string) => {
+  const fetchDetail = useCallback(async (sessionId: string) => {
     setDetailLoading(true);
     try {
       const res = await fetch(`/api/conversations/detail/${tid}/${sessionId}`, { headers: authHeaders() });
       setDetail(await res.json());
     } catch { setDetail(null); }
     setDetailLoading(false);
-  };
+  }, [tid]);
+
+  const load = useCallback(async () => {
+    if (!tid) return;
+    try {
+      const focusId = focusSessionRef.current;
+      const params = new URLSearchParams();
+      params.set('paged', '1');
+      params.set('page', focusId ? '1' : String(page));
+      params.set('limit', String(PAGE_SIZE));
+      if (focusId) {
+        params.set('session_id', focusId);
+      } else {
+        if (filter !== 'all') params.set('channel', filter);
+        if (debouncedSearch) params.set('q', debouncedSearch);
+      }
+      const res = await fetch(`/api/conversations/${tid}?${params.toString()}`, { headers: authHeaders() });
+      const data = await res.json();
+      if (data && Array.isArray(data.items)) {
+        const items = data.items as Conversation[];
+        const totalCount = Number(data.total) || 0;
+        const totalPages = Number(data.totalPages) || 0;
+        const actualPage = Number(data.page) || 1;
+
+        if (!focusId && totalPages > 0 && page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
+
+        if (focusId) {
+          focusSessionRef.current = null;
+          const target = items.find((item) => item.id === focusId) || null;
+          if (target) {
+            setConversations(items);
+            setTotal(totalCount);
+            if (actualPage !== page) setPage(actualPage);
+            setExpandedId(target.id);
+            setExpandedChannel(target.channel);
+            setActiveTab('list');
+            void fetchDetail(target.id);
+            setTimeout(() => {
+              document.getElementById(`conv-${target.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 300);
+          } else {
+            setReloadTick((value) => value + 1);
+          }
+          setLoading(false);
+          return;
+        }
+
+        setConversations(items);
+        setTotal(totalCount);
+      } else if (Array.isArray(data)) {
+        setConversations(data as Conversation[]);
+        setTotal(data.length);
+      }
+      setLoading(false);
+    } catch (e) {
+      console.error(e);
+      setLoading(false);
+    }
+  }, [tid, page, filter, debouncedSearch, reloadTick, fetchDetail]);
+
+  useEffect(() => {
+    void load();
+    const onRefresh = () => { void load(); };
+    window.addEventListener('data-refresh', onRefresh);
+    const iv = setInterval(() => { void load(); }, 30000);
+    return () => { window.removeEventListener('data-refresh', onRefresh); clearInterval(iv); };
+  }, [load]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, debouncedSearch]);
+
+  useEffect(() => {
+    if (!sessionParam || !tid) return;
+    focusSessionRef.current = sessionParam;
+    setFilter('all');
+    setSearch('');
+    setDebouncedSearch('');
+    setPage(1);
+    setReloadTick((value) => value + 1);
+  }, [sessionParam, tid]);
 
   const toggleExpand = async (conv: Conversation) => {
     if (expandedId === conv.id) {
@@ -385,23 +447,7 @@ function CallsContent() {
     await fetchDetail(conv.id);
   };
 
-  const filtered = conversations.filter(c => {
-    if (filter === 'voice' && c.type !== 'call') return false;
-    if (filter === 'whatsapp' && c.type !== 'whatsapp') return false;
-    if (filter === 'sms' && c.type !== 'sms') return false;
-    if (filter === 'instagram' && c.type !== 'instagram') return false;
-    if (search) {
-      const q = search.toLowerCase();
-      const s = parseSummary(c.summary);
-      const orderNo = (c as any).orderNumber as string | undefined;
-      return (
-        c.phone.includes(q) || (c.sessionLabel || '').toLowerCase().includes(q) ||
-        (s?.shortSummary || '').toLowerCase().includes(q) || (s?.customer_name || '').toLowerCase().includes(q) ||
-        (orderNo && String(orderNo).toLowerCase().includes(q))
-      );
-    }
-    return true;
-  });
+  const filtered = conversations;
 
   return (
     <div className="p-4 md:p-6 space-y-5">
@@ -439,7 +485,11 @@ function CallsContent() {
       </div>
 
       <div className="space-y-2">
-        {filtered.length === 0 ? (
+        {loading && filtered.length === 0 ? (
+          <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-12 text-center text-sm text-slate-400">
+            Yükleniyor...
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-12 text-center">
             <Phone size={28} className="mx-auto text-slate-300 mb-3" />
             {search ? (
@@ -617,6 +667,8 @@ function CallsContent() {
           );
         })}
       </div>
+
+      <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
     </div>
   );
 }

@@ -29,7 +29,25 @@ export class ConversationsController {
 
   @Roles('owner', 'manager', 'staff')
   @Get(':tenantId')
-  async list(@Param('tenantId') tenantId: string, @Query('limit') limit?: string) {
+  async list(
+    @Param('tenantId') tenantId: string,
+    @Query('limit') limit?: string,
+    @Query('paged') paged?: string,
+    @Query('page') page?: string,
+    @Query('channel') channel?: string,
+    @Query('q') q?: string,
+    @Query('session_id') sessionId?: string,
+  ) {
+    if (paged === '1' || paged === 'true') {
+      return this.service.getConversationsPaged({
+        tenantId,
+        pageRaw: page,
+        limitRaw: limit,
+        channel,
+        q,
+        sessionId,
+      });
+    }
     const safeLimit = Math.min(Math.max(parseInt(limit || '50') || 50, 1), 100);
     return this.service.getConversations(tenantId, safeLimit);
   }
